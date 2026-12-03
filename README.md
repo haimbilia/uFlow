@@ -9,7 +9,7 @@ uFlow is mostly vibecoded, download at your own risk.
 
 **[Downloads, setup guides and showcase videos](https://karotech.io/uflow/)**
 
-**Plugin development:** [Develop a uFlow media plugin](https://karotech.io/uflow/plugin-api/) or read the [API 1 reference](docs/PLUGIN_API.md).
+**Plugin development:** [Develop a uFlow plugin](https://karotech.io/uflow/plugin-api/) or read the [API 1 reference](docs/PLUGIN_API.md).
 
 Latest release: **2026.11.27 — Wii U updates and DLC**. Keep matching decrypted
 updates and DLC in separate folders beside the base game. Run the matching Setup
