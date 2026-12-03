@@ -182,6 +182,14 @@ int main(int argc,char **argv){
     assert(store.RunAction(tools,"result",{games,empty,0,"en"}).message=="1 of 3 games have a publisher.");
     std::cout<<"PASS: handoff returns promptly during SD publication, waits for retirement and preserves committed state\n";
 #endif
+    const auto stateFile=app/"plugins/library-tools.state.json";
+    fs::rename(stateFile,stateFile.string()+".bak");
+    std::ofstream(stateFile.string()+".plugin-part")<<R"json({"summary":"Recovered marker"})json";
+    assert(store.RunAction(tools,"result",{games,empty,0,"en"}).message=="Recovered marker");
+    assert(fs::is_regular_file(stateFile) && !fs::exists(stateFile.string()+".plugin-part"));
+    fs::rename(stateFile,stateFile.string()+".bak");
+    std::ofstream(stateFile.string()+".plugin-part")<<"{";
+    assert(store.RunAction(tools,"result",{games,empty,0,"en"}).message=="Recovered marker");
     auto slow=app/"plugin-inbox/slow.ufplugin";
     std::ofstream(slow)<<"-- uFlow plugin 1\nreturn {api=1,id='slow',name='Slow',version='1',jobs={{id='wait',label='Wait',run=function(v,s,report) s.changed='yes';report(33,'Working');while true do end end}}}";
     auto slowPkg=store.Install(slow);

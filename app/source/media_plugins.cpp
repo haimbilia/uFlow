@@ -72,31 +72,49 @@ void Store::Uninstall(const Package &p) {
     Require(p.path==root/(p.id+".ufplugin") && p.path.parent_path()==root,"Invalid plugin path");
     Require(fs::remove(p.path),"Plugin is not installed");
 }
+static PluginState ReadState(const fs::path &path) {
+    PluginState state;
+    std::ifstream in(path,std::ios::binary|std::ios::ate);
+    Require(in.is_open(),"Cannot open plugin state");
+    const auto length=in.tellg();
+    Require(length>=0 && length<=128*1024,"Invalid plugin state file");
+    in.seekg(0);
+    picojson::value data;
+    Require(picojson::parse(data,in).empty() && data.is<picojson::object>(),"Invalid saved plugin state");
+    const auto &fields=data.get<picojson::object>();
+    Require(fields.size()<=48,"Invalid saved plugin state");
+    size_t total=0;
+    for(const auto &[key,value]:fields){
+        Require(!key.empty() && key.size()<=48 && key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-")==key.npos && value.is<std::string>(),"Invalid saved plugin field");
+        const auto &text=value.get<std::string>();total+=key.size()+text.size();
+        Require(text.size()<=2048 && total<=16384,"Invalid saved plugin value");
+        state[key]=text;
+    }
+    return state;
+}
+static PluginState LoadState(const fs::path &file) {
+    if(fs::exists(file))return ReadState(file);
+    const fs::path staged=file.string()+".plugin-part",backup=file.string()+".bak";
+    // On FAT the old file can already be in .bak when the process loses foreground.
+    // A complete, validated staged record was written after the job claimed its commit.
+    if(fs::is_regular_file(staged)){
+        PluginState pending;
+        bool valid=true;
+        try{pending=ReadState(staged);}catch(const std::runtime_error&){valid=false;}
+        if(valid){
+            fs::rename(staged,file);
+            return pending;
+        }
+    }
+    return fs::is_regular_file(backup)?ReadState(backup):PluginState{};
+}
 ActionResult Store::RunAction(const Package &p,const std::string &id,const ActionContext &ctx,const std::string &choice,UtilityControl *job) const {
     Require(p.path==root/(p.id+".ufplugin") && p.path.parent_path()==root,"Invalid plugin path");
     VM vm(ReadPackage(p.path),std::chrono::steady_clock::time_point::max(),job?&job->cancel:nullptr);
     Require(vm.info.id==p.id,"Installed plugin changed");
     vm.info.settings=p.settings;
     const auto file=root/(p.id+".state.json");
-    PluginState state;
-    auto in=SavedFile::Open(file.string(),std::ios::binary|std::ios::ate);
-    if(in.is_open()){
-        const auto length=in.tellg();
-        Require(length>=0 && length<=128*1024,"Invalid plugin state file");
-        in.seekg(0);
-        picojson::value data;
-        Require(picojson::parse(data,in).empty() && data.is<picojson::object>(),"Invalid saved plugin state");
-        const auto &fields=data.get<picojson::object>();
-        Require(fields.size()<=48,"Invalid saved plugin state");
-        size_t total=0;
-        for(const auto &[key,value]:fields){
-            Require(!key.empty() && key.size()<=48 && key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-")==key.npos && value.is<std::string>(),"Invalid saved plugin field");
-            const auto &text=value.get<std::string>();total+=key.size()+text.size();
-            Require(text.size()<=2048 && total<=16384,"Invalid saved plugin value");
-            state[key]=text;
-        }
-    }
-    in.close();
+    PluginState state=LoadState(file);
     const auto original=state;
     auto result=vm.Invoke(id,ctx,state,choice,job);
     if(job){
