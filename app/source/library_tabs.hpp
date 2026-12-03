@@ -55,6 +55,7 @@ inline void ApplyVCCategories(std::vector<GameEntry> &games,const UserSettings &
 }
 inline bool GameAvailableInNavigation(const GameEntry &game, const UserSettings &settings,
                                       const std::vector<LibraryDefinition> &libraries) {
+    if(game.libraryId.starts_with("plugin.") && std::none_of(libraries.begin(),libraries.end(),[&](const auto &l){return l.id==game.libraryId;}))return false;
     if(game.libraryId=="install" && (!settings.titleInstallerEnabled || !TitleInstall::Available()))return false;
     if ((game.installed && !settings.showInstalled) ||
         (game.installPackages.empty() && !game.installed && game.platform==Platform::WiiU && !settings.showRawWiiU) ||

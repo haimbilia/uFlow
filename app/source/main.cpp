@@ -6,6 +6,9 @@
 #include "disc_model.hpp"
 #include "cardboard_box.hpp"
 #include "library.hpp"
+#include "media_plugins.hpp"
+#include "plugin_content_types.hpp"
+#include "console_language.hpp"
 #include "system_names.hpp"
 #include "nes_cartridge.hpp"
 #include "snes_cartridge.hpp"
@@ -1962,6 +1965,7 @@ public:
             SDL_SetTextureScaleMode(blurTexture_, SDL_ScaleModeLinear);
         }
         ApplyVCCategories(games_,preferences_,sources_);
+        RefreshPluginCatalog();
         libraryTabs_=AvailableLibraryTabs(games_,libraries_,preferences_);
         welcomeOpen_=!preferences_.welcomeDismissed;
 #ifdef UFLOW_HOST_PREVIEW
@@ -4280,15 +4284,15 @@ public:
         for(int skin:{0,1}) {
             VisualPreview("settings");preferences_.skin=skin;settingsSidebar_=false;
             preferences_.demoMode=false;settingsRow_=9;
-            if(SettingsRowCount()!=12)return fail(__LINE__);
+            if(SettingsRowCount()!=13)return fail(__LINE__);
             SettingsAdjust(1);
-            if(!preferences_.demoMode || SettingsRowCount()!=13)return fail(__LINE__);
+            if(!preferences_.demoMode || SettingsRowCount()!=14)return fail(__LINE__);
             SettingsMoveRow(1);preferences_.demoIdleSeconds=30;SettingsAdjust(1);
             if(settingsRow_!=10 || preferences_.demoIdleSeconds!=35)return fail(__LINE__);
             if(!Render(0,output+"-settings-"+std::to_string(skin)+".png"))return fail(__LINE__);
             SettingsInput(0,1);SettingsInput(0,1);SettingsInput(0,1);if(settingsAction_<0)return fail(__LINE__);
             settingsAction_=-1;settingsRow_=9;SettingsAdjust(1);
-            if(preferences_.demoMode || SettingsRowCount()!=12)return fail(__LINE__);
+            if(preferences_.demoMode || SettingsRowCount()!=13)return fail(__LINE__);
             if(!Render(0,output+"-off-"+std::to_string(skin)+".png"))return fail(__LINE__);
         }
         VisualPreview("library");demoTest_=videoTest_=true;startupIntroPending_=false;
@@ -5802,6 +5806,7 @@ public:
         if(scanOpen_ && scanState_.finished && close){scanOpen_=false;detailsBackdropReady_=false;ApplyMusic();}
     }
     void PollScan() {
+        if(pluginJob_.TakeRefresh() && RequestMediaRefresh())sourceMediaRefreshPending_=true;
         
         
         
@@ -6053,11 +6058,11 @@ public:
         for(int skin:{0,1,2,3}){
             VisualPreview("settings");preferences_.skin=skin;settingsCategory_=0;settingsSidebar_=false;settingsAction_=-1;
             preferences_.demoMode=false;settingsRow_=11;settingsEditing_=false;preferences_.automaticUpdateChecks=true;
-            if(!SettingsSelectorRow(settingsRow_)||SettingsRowCount()!=12)return false;
+            if(!SettingsSelectorRow(settingsRow_)||SettingsRowCount()!=13)return false;
             SettingsInput(0,0,true);if(settingsEditing_ || AutomaticUpdateChecks())return false;
             if(!Render(0,path+"-automatic-off-"+std::to_string(skin)+".png"))return false;
             SettingsTouch(500,510);if(settingsEditing_ || !AutomaticUpdateChecks())return false;
-            preferences_.demoMode=true;settingsRow_=12;SettingsAdjust(1);if(AutomaticUpdateChecks()||SettingsRowCount()!=13)return false;
+            preferences_.demoMode=true;settingsRow_=12;SettingsAdjust(1);if(AutomaticUpdateChecks()||SettingsRowCount()!=14)return false;
         }
         VisualPreview("library");welcomeOpen_=false;preview_=false;
         UFlowUpdate::Snapshot s;s.state=UFlowUpdate::State::Available;s.version="2026.09.20-test1";
@@ -6227,6 +6232,7 @@ public:
         if (settingsCategory_ == 0) {
             if (settingsRow_==0) {OpenProfilePicker();return;}
             else if(settingsRow_==1){ToggleSettingsHelp();return;}
+            else if(settingsRow_==SettingsRowCount()-1){OpenPlugins();return;}
             else if (settingsRow_==2) {
                 const auto &tabs=LibraryTabs();
                 if(!tabs.empty()) {
@@ -6261,7 +6267,7 @@ public:
             if(settingsRow_==0) ChangeSkin(amount);
             else if(displayRow==16) preferences_.backgroundTransparency=std::clamp(preferences_.backgroundTransparency+amount*5,0,100);
             else if (displayRow == 15) {
-                ApplySort((preferences_.sortMode+amount+LibrarySort::Count)%LibrarySort::Count);
+                ApplySort((ActiveSort()+amount+SortCount())%SortCount());
             }
             else if(displayRow<=1&&FixedShelfScene()){SetStatus("THIS SKIN USES BOX / BOOKSHELF");return;}
             else if(displayRow==0) {preferences_.coverType=(preferences_.coverType+amount%CoverPresentation::TypeCount+CoverPresentation::TypeCount)%CoverPresentation::TypeCount;ClearSideCases();}
@@ -6301,7 +6307,13 @@ public:
 
     void ApplySort(int mode) {
         const size_t current=visible_.empty()?games_.size():visible_[selected_];
-        preferences_.sortMode=std::clamp(mode,0,LibrarySort::Count-1);
+        const auto *rule=Rule(mode);
+        if(rule && SubtitleRow(mode)){preferences_.pluginSubtitle=rule->key;subtitleRenderer_.Reset();}
+        else if(rule && rule->filter)preferences_.pluginFilter=rule->key;
+        else{
+            preferences_.pluginSort=rule?rule->key:"";
+            if(!rule)preferences_.sortMode=std::clamp(mode,0,LibrarySort::Count-1);
+        }
         RebuildVisible();
         const auto found=std::find(visible_.begin(),visible_.end(),current);
         selected_=found==visible_.end()?0:static_cast<size_t>(found-visible_.begin());
@@ -6311,19 +6323,20 @@ public:
     bool SortOpen() const { return sortOpen_; }
     void FindOrClearSearch() {
         if(sortOpen_){sortOpen_=false;return;}if(OverlayOpen())return;
+        if(visible_.empty() && !preferences_.pluginFilter.empty()){preferences_.pluginFilter.clear();RebuildVisible();QueueSettingsSave();return;}
         if(alphabetFilter_){alphabetFilter_=0;searchBuffer_=searchQuery_;ApplySearch();return;}
         if(!searchQuery_.empty()){searchBuffer_.clear();ApplySearch();return;}
         OpenSort();
     }
-    void OpenSort() { if(sortOpen_){sortOpen_=false;return;}if(OverlayOpen())return;DismissVideo();sortChoice_=preferences_.sortMode;sortOpen_=true; }
+    void OpenSort() { if(sortOpen_){sortOpen_=false;return;}if(OverlayOpen())return;DismissVideo();sortChoice_=ActiveSort();sortOpen_=true; }
     void SortInput(int direction,bool accept,bool cancel,int x=-1,int y=-1,bool search=false,bool alphabet=false) {
         if(cancel){sortOpen_=false;return;}
         if(alphabet || (x>=640 && x<870 && y>=540 && y<590)){sortOpen_=false;OpenAlphabet(false);return;}
         if(search || (x>=410 && x<640 && y>=540 && y<590)){OpenSearch();return;}
         if(cancel){sortOpen_=false;return;}
-        sortChoice_=(sortChoice_+direction+LibrarySort::Count)%LibrarySort::Count;
+        sortChoice_=(sortChoice_+direction+BrowserRuleCount())%BrowserRuleCount();
         if(x>=410 && x<870 && y>=190 && y<190+LibrarySort::Count*48){
-            sortChoice_=(y-190)/48;accept=true;
+            sortChoice_=SortFirst()+(y-190)/48;accept=true;
         }
         if(accept){ApplySort(sortChoice_);sortOpen_=false;}
     }
@@ -6591,7 +6604,7 @@ public:
 
     bool SettingsSelectorRow(int row) const {
         if(audioSettings_) return row>=0 && row<6 && row!=3;
-        if(settingsCategory_==0) return (row>=2 && row<6) || (row>=7 && row<SettingsRowCount());
+        if(settingsCategory_==0) return (row>=2 && row<6) || (row>=7 && row<SettingsRowCount()-1);
         return settingsCategory_==3 && row>=0 && row<18;
     }
     bool SettingsToggleSelected() const {
@@ -6795,6 +6808,7 @@ public:
     void SettingsInput(int horizontal,int vertical,bool accept=false,bool back=false,
                        bool previous=false,bool useFolder=false,bool plus=false) {
         if (!settings_) return;
+        if(pluginPage_!=PluginPage::Closed){PluginInput(vertical,accept,back);return;}
         if(profilePicker_){ProfileInput(horizontal,vertical,accept,back);return;}
         if(boxColorOpen_&&!settingsHelpOpen_){BoxColorInput(horizontal,vertical,accept,back,plus);return;}
         if(settingsHelpOpen_){if(back||accept)settingsHelpOpen_=false;return;}
@@ -6941,6 +6955,7 @@ public:
         return true;
     }
     void SettingsTouch(int x,int y,int dragY=0) {
+        if(pluginPage_!=PluginPage::Closed){PluginTouch(x,y,dragY);return;}
         if(!settings_ || settingsProgress_<.95f) return;
         if(profilePicker_){ProfileTouch(x,y,dragY);return;}
         if(boxColorOpen_&&!settingsHelpOpen_){BoxColorTouch(x,y);return;}
@@ -7554,6 +7569,7 @@ public:
             if(typeIndex_<0){typeEditor_=false;typeRow_=0;return;}
             if(std::any_of(sources_.begin(),sources_.end(),[&](const auto&s){return s.libraryId==typeDraft_.id;}) ||
                std::any_of(mediaSources_.begin(),mediaSources_.end(),[&](const auto&s){return s.libraryId==typeDraft_.id;})) {SetStatus("REASSIGN THIS TYPE'S CONTENT AND MEDIA DIRECTORIES FIRST",6000);return;}
+            if(PluginContentTypes::Owned(typeDraft_.id)){SetStatus("DISABLE THIS TYPE OR UNINSTALL ITS PLUGIN");return;}
             if(typeDraft_.id=="wiiu"){SetStatus("DISABLE THE BUILT-IN WII U TYPE INSTEAD");return;}
             auto next=libraries_;next.erase(next.begin()+typeIndex_);
             std::string saveError;
@@ -7656,7 +7672,11 @@ public:
         }
         DrawSettingsActions(x,accent);
     }
-    std::vector<MediaDirectoryRow> MediaRows() const { return MediaDirectoryRows(mediaSources_,libraries_,expandedMediaGroups_); }
+    std::vector<MediaDirectoryRow> MediaRows() const {
+        auto rows=MediaDirectoryRows(mediaSources_,libraries_,expandedMediaGroups_);
+        for(const auto &p:InstalledPlugins())if(p.HasMedia())rows.push_back({MediaDirectoryRow::Plugin,p.id,p.action});
+        return rows;
+    }
     int SourceListCount() const { return mediaMode_?static_cast<int>(MediaRows().size()):SourceCount()+4; }
     void FocusMediaSource(int index) {
         if(index<0 || index>=static_cast<int>(mediaSources_.size())) return;
@@ -7677,6 +7697,7 @@ public:
             const auto rows=MediaRows();
             sourceRow_=std::clamp(sourceRow_,0,static_cast<int>(rows.size())-1);
             const auto &row=rows[sourceRow_];
+            if(row.kind==MediaDirectoryRow::Plugin){for(const auto &p:InstalledPlugins())if(p.id==row.key){RunPlugin(p);break;}return;}
             if(row.kind==MediaDirectoryRow::Header) {
                 if(!expandedMediaGroups_.erase(row.key)) expandedMediaGroups_.insert(row.key);
                 return;
@@ -8466,7 +8487,7 @@ public:
                 SDL_RenderCopy(renderer_,lensTexture_,nullptr,nullptr);
                 SDL_SetTextureAlphaMod(lensTexture_,255);
             }
-            if(!settings_ && settingsProgress_<=.01f)DrawFooter(accent);
+            if(!settings_ && settingsProgress_<=.01f){DrawFooter(accent);DrawPluginSubtitle();}
             if(coverInspectProgress_>.01f) DrawCoverInspect(accent);
             DrawHeader(accent);
             if(!SwitchSkin()){const auto &skin=SkinSpec();const int profileY=skin.avatarY+(preferences_.skin==1?-20:-26);DrawProfile(skin.avatarX,profileY,skin.avatarSize,false);DrawFittedText(renderer_,profileName_,skin.avatarX-160,profileY+14,145,1,preferences_.skin==1?Color{48,61,71,255}:Color{237,244,255,255},true);}
@@ -8759,7 +8780,7 @@ private:
     }
     int SettingsRowCount() const {
         if(audioSettings_) return 6;
-        if(settingsCategory_==0)return preferences_.demoMode?13:12;
+        if(settingsCategory_==0)return preferences_.demoMode?14:13;
         if(settingsCategory_==4)return static_cast<int>(ControlAction::Count)+1;
         static constexpr int counts[] = {8, 0, 0, 18, 0, 0};
         return counts[settingsCategory_];
@@ -8826,6 +8847,7 @@ private:
         RefreshAdjacentCovers();
     }
     void RefreshVisibleSelection() {
+        subtitleGame_=nullptr;
         visible_.clear();
         const auto library=CurrentLibraryId();
         for (std::size_t index = 0; index < games_.size(); ++index) {
@@ -8834,7 +8856,7 @@ private:
             if(alphabetFilter_ && AlphabetBucket(game.name)!=alphabetFilter_)continue;
             visible_.push_back(index);
         }
-        LibrarySort::Apply(visible_,games_,preferences_.sortMode,history_);
+        SortAndFilterGames(visible_);
         selected_ = visible_.empty() ? 0 : std::min(selected_, visible_.size() - 1);
     }
     void RefreshAdjacentCovers() {
@@ -8844,7 +8866,7 @@ private:
             std::vector<std::size_t> next;
             for(std::size_t i=0;i<games_.size();++i)
                 if(MatchesLibrarySearch(games_[i],library) && (!alphabetFilter_ || AlphabetBucket(games_[i].name)==alphabetFilter_))next.push_back(i);
-            LibrarySort::Apply(next,games_,preferences_.sortMode,history_);
+            SortAndFilterGames(next);
             for(std::size_t i=0;i<std::min<std::size_t>(12,next.size());++i)adjacentLibraryCovers_.push_back({next[i],i>=4});
             if(preferences_.wrapNavigation)for(std::size_t i=0;i<std::min<std::size_t>(3,next.size());++i)
                 adjacentLibraryCovers_.push_back({next[next.size()-1-i],false});
@@ -8996,6 +9018,7 @@ public:
 #include "switch_skin_members.hpp"
 #include "home_navigation.hpp"
 #include "uforce_skin_members.hpp"
+    #include "media_plugin_menu.hpp"
     #include "skin_scene_members.hpp"
     #include "skin_layout_members.hpp"
 #include "wiiu_menu_members.hpp"
@@ -9111,9 +9134,9 @@ private:
         drawLibraryRail(424,570,48+chromeY,false);
     }
     void DrawEmpty(Color accent) {
-        DrawText(renderer_, (!searchQuery_.empty()||alphabetFilter_)?"NO MATCHING GAMES":CurrentLibraryId() == kFavoritesLibraryId ? "NO FAVORITES YET" : "NO GAMES FOUND", 640, 300, 5,
+        DrawText(renderer_, (!searchQuery_.empty()||alphabetFilter_||!preferences_.pluginFilter.empty())?"NO MATCHING GAMES":CurrentLibraryId() == kFavoritesLibraryId ? "NO FAVORITES YET" : "NO GAMES FOUND", 640, 300, 5,
                  (preferences_.skin==1 || preferences_.skin==2)?Color{54,64,72,255}:Color{235,241,250,255}, true);
-        DrawText(renderer_, (!searchQuery_.empty()||alphabetFilter_)?std::string("PRESS ")+ActionButton(ControlAction::Sort)+" TO CLEAR FILTER":CurrentLibraryId() == kFavoritesLibraryId ? favoriteHint_ : "ADD DIRECTORIES IN SETTINGS > LIBRARY",
+        DrawText(renderer_, (!searchQuery_.empty()||alphabetFilter_||!preferences_.pluginFilter.empty())?std::string("PRESS ")+ActionButton(ControlAction::Sort)+" TO CLEAR FILTER":CurrentLibraryId() == kFavoritesLibraryId ? favoriteHint_ : "ADD DIRECTORIES IN SETTINGS > LIBRARY",
                  640, 365, 2, (preferences_.skin==1 || preferences_.skin==2)?Color{105,118,128,255}:accent, true);
     }
     template<class Project> void DrawCardboardArt(const GameEntry &game,Project project,CaseProfile profile){
@@ -10685,16 +10708,19 @@ private:
         for(int i=0;i<4;++i){FillRoundedRect(renderer_,{340+i*150,490,144,44},10,{accent.r,accent.g,accent.b,65});DrawText(renderer_,actions[i],412+i*150,504,1,ink,true);}
         DrawText(renderer_,"STICK / D-PAD MOVE   A TYPE   + SEARCH",640,553,1,ink,true);
     }
+    void DrawSortPosition(Color ink){
+        if(BrowserRuleCount()>7)DrawText(renderer_,std::to_string(sortChoice_+1)+" / "+std::to_string(BrowserRuleCount()),840,154,1,ink,true);
+    }
     void DrawSort(Color accent) {
         if(SwitchSkin()) {
             SetColor(renderer_,SwitchBackground());SDL_RenderFillRect(renderer_,nullptr);
-            const auto ink=SwitchInk();DrawText(renderer_,"Sort Games",60,70,4,ink);
+            const auto ink=SwitchInk();DrawText(renderer_,BrowserRuleCount()>7?"Browse options":"Sort Games",60,70,4,ink);DrawSortPosition(ink);
             SetColor(renderer_,SwitchMuted());SDL_RenderDrawLine(renderer_,40,125,1240,125);SDL_RenderDrawLine(renderer_,40,630,1240,630);
-            for(int row=0;row<LibrarySort::Count;++row){const int y=190+row*48;SDL_Rect r{410,y,460,42};
+            for(int row=SortFirst();row<std::min(SortFirst()+7,BrowserRuleCount());++row){const int y=190+(row-SortFirst())*48;SDL_Rect r{410,y,460,42};
                 SetColor(renderer_,SwitchMuted());SDL_RenderDrawLine(renderer_,410,y+43,870,y+43);
                 if(row==sortChoice_)DrawFocusFrame(r,10,accent);
-                DrawText(renderer_,LibrarySort::Name(row),430,y+10,2,row==sortChoice_?accent:ink);
-                if(row==preferences_.sortMode)DrawText(renderer_,"*",838,y+10,2,accent);
+                DrawFittedText(renderer_,RuleLabel(row),430,y+10,390,2,row==sortChoice_?accent:ink);
+                if(RuleSelected(row))DrawText(renderer_,"*",838,y+10,2,accent);
             }
             DrawText(renderer_,"X  Search",430,550,2,ink);DrawText(renderer_,"Y  A-Z",680,550,2,ink);
             DrawText(renderer_,"B  Back     A  Apply",940,663,2,ink);return;
@@ -10705,15 +10731,15 @@ private:
         if(glass){FillRoundedRect(renderer_,{390,110,500,490},24,UIShade(Color{239,246,248,245}));DrawGlassSurface(renderer_,{390,110,500,490},24,accent,100,true);}
         else FillRoundedRect(renderer_,{390,110,500,490},24,UIShade(Color{10,19,32,250}));
         const Color ink=glass?UIShade(Color{45,56,64,255}):UIShade(Color{238,244,252,255});
-        DrawText(renderer_,"FIND / SORT",430,140,3,ink);
-        for(int row=0;row<LibrarySort::Count;++row){
-            const int y=190+row*48;
+        DrawText(renderer_,BrowserRuleCount()>7?"BROWSE OPTIONS":"FIND / SORT",430,140,3,ink);DrawSortPosition(ink);
+        for(int row=SortFirst();row<std::min(SortFirst()+7,BrowserRuleCount());++row){
+            const int y=190+(row-SortFirst())*48;
             if(row==sortChoice_)DrawFocusFrame({410,y,460,42},10,accent);
-            DrawText(renderer_,LibrarySort::Name(row),430,y+10,2,ink);
-            if(row==preferences_.sortMode)DrawText(renderer_,"*",838,y+10,2,ink);
+            DrawFittedText(renderer_,RuleLabel(row),430,y+10,390,2,ink);
+            if(RuleSelected(row))DrawText(renderer_,"*",838,y+10,2,ink);
         }
         DrawText(renderer_,"X SEARCH       Y A-Z",430,550,2,ink);
-        DrawText(renderer_,std::string("A SORT   B BACK   LIBRARY: HOLD ")+ActionButton(ControlAction::Alphabet)+" FOR A-Z",430,580,1,ink);
+        DrawText(renderer_,std::string(BrowserRuleCount()>7?"A APPLY   B BACK   LIBRARY: HOLD ":"A SORT   B BACK   LIBRARY: HOLD ")+ActionButton(ControlAction::Alphabet)+" FOR A-Z",430,580,1,ink);
     }
     void DrawFooter(Color accent) {
         if(LayoutSkin())return;
@@ -11140,6 +11166,7 @@ private:
         DrawChevron(right,cy,0,accent,ink);
     }
     void DrawSettings(Color accent, float progress) {
+        if(pluginPage_!=PluginPage::Closed){DrawPlugins(accent);return;}
         if(profilePicker_){DrawProfilePicker(accent);return;}
         
         static constexpr const char *categories[]={"GENERAL","LIBRARY","MEDIA","DISPLAY","CONTROLS","LAUNCHERS"};
@@ -11240,6 +11267,7 @@ private:
         };
         if(settingsCategory_==0 && !audioSettings_){
             static constexpr const char *skins[]={"PIXEL DECK","GLASSFLOW","SWITCH LIGHT","SWITCH DARK"};
+            drawRow(SettingsRowCount()-1,"PLUGINS","A  OPEN");
             drawRow(0,"PROFILE",profileName_);
             drawRow(1,"SKIN HELP","A  OPEN");
             drawRow(2,"START VIEW",LibraryLabel(preferences_.startLibrary.empty()?
@@ -11279,7 +11307,7 @@ private:
             drawRow(13,"PREVIEW DELAY",std::to_string(preferences_.previewDelaySeconds)+" SECONDS");
             drawRow(14,"PRELOAD COVERS","",preferences_.preloadBuiltInCovers);
             drawRow(15,"STARTUP VIDEO","",preferences_.startupVideo);
-            drawRow(16,"SORT BY",LibrarySort::Name(preferences_.sortMode));
+            drawRow(16,"SORT BY",RuleLabel(ActiveSort()));
             drawRow(17,"BACKGROUND TRANSPARENCY",std::to_string(preferences_.backgroundTransparency)+"%");
         }else if(audioSettings_){
             drawRow(0,"MENU MUSIC","",preferences_.musicEnabled);
@@ -11326,6 +11354,12 @@ private:
             int sourceIndex=row-1;
             if(mediaMode_) {
                 const auto &entry=mediaRows[row];
+                if(entry.kind==MediaDirectoryRow::Plugin){
+                    auto state=pluginJob_.Poll();
+                    DrawFittedText(renderer_,entry.label,x+10,y,710,2,selected?text:muted);
+                    std::string status=state.busy && runningPlugin_==entry.key?"A cancels   "+state.current+"   "+std::to_string(state.done)+"/"+std::to_string(state.total):runningPlugin_==entry.key?state.message:"A  Start download";
+                    DrawFittedText(renderer_,status,x+10,y+26,710,1,muted);continue;
+                }
                 if(entry.kind==MediaDirectoryRow::SystemArtworkFolder){
                     DrawFittedText(renderer_,"System Artwork",x+12,y+1,690,2,text);
                     DrawFittedText(renderer_,preferences_.systemArtworkDirectory,x+12,y+24,690,1,muted);
@@ -12852,6 +12886,7 @@ int main(int argc, char **argv) {
       else if(std::string(argv[1])=="launchanimationchecks")ok=dashboard.CheckLaunchAnimation(argv[2]);
       else if(std::string(argv[1])=="coverfacechecks")ok=dashboard.CheckCoverFaces(argv[2]);
       else if(std::string(argv[1])=="firstrunchecks")ok=dashboard.CheckFirstRun(argv[2]);
+      else if(std::string(argv[1])=="pluginchecks")ok=dashboard.CheckPluginMenus(argv[2]);
       else if(std::string(argv[1])=="updatechecks")ok=dashboard.CheckUpdateDialog(argv[2]);
       else if(std::string(argv[1])=="browserchecks")ok=dashboard.CheckBrowserNavigation(argv[2]);
       else if(std::string(argv[1])=="vcsortchecks")ok=dashboard.CheckVCSortSettings(argv[2]);

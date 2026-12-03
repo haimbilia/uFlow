@@ -1,5 +1,6 @@
 #include "prepared_models.hpp"
 #include "library.hpp"
+#include "plugin_content_types.hpp"
 #include "system_names.hpp"
 #include "media_name_match.hpp"
 #include "cover_presentation.hpp"
@@ -687,6 +688,7 @@ std::vector<LibraryDefinition> LoadLibraries() {
     if(!input.is_open())for(auto &library:libraries){const auto models=PreparedModels::For(library.id);library.boxModel=models.box;library.mediaModel=models.media;}
     if(TitleInstall::Available()&&std::none_of(libraries.begin(),libraries.end(),[](const auto&l){return l.id=="install";}))
         libraries.push_back({"install","Install Content",Platform::WiiU,GameLauncher::WiiFlow,".tmd",true,100,"title-installer"});
+    PluginContentTypes::Merge(libraries);
     std::sort(libraries.begin(),libraries.end(),[](const auto&a,const auto&b){return a.order<b.order;}); return libraries;
 }
 
@@ -705,6 +707,13 @@ bool SaveLibraries(const std::vector<LibraryDefinition> &libraries,bool invalida
     do{temporary=std::string(kLibrariesFile)+".write-"+std::to_string(++serial);}while(stat(temporary.c_str(),&info)==0);
     std::ostringstream output;
     for(const auto &library:libraries) output<<library.id<<'\t'<<library.name<<'\t'<<DefaultLibraryId(library.parser)<<'\t'<<(library.launcher==GameLauncher::USBLoaderGX?"usbloadergx":"wiiflow")<<'\t'<<library.extensions<<'\t'<<library.enabled<<'\t'<<library.order<<'\t'<<library.launcherId<<'\t'<<library.caseWidthMm<<'\t'<<library.caseHeightMm<<'\t'<<library.caseThicknessMm<<"\t1\t"<<library.mediaByContentType<<'\t'<<library.boxModel<<'\t'<<library.mediaModel<<'\t'<<library.viewType<<'\t'<<library.viewLayout<<'\t'<<library.boxColor<<"\n";
+    // Keep customizations for a temporarily uninstalled plugin across unrelated edits.
+    auto previous=SavedFile::Open(kLibrariesFile);
+    for(std::string line;std::getline(previous,line);){
+        auto id=line.substr(0,line.find('\t'));
+        if(PluginContentTypes::Owned(id) && !ids.contains(id))output<<line<<'\n';
+    }
+    previous.close();
     const auto bytes=output.str();errno=0;
     FILE *file=std::fopen(temporary.c_str(),"wb");
     if(!file)return fail("Cannot open content-type staging file",errno);
@@ -883,6 +892,7 @@ ScanResult ScanLibrary(const ScanObserver &observer) {
         if(source.enabled){progress.stage="SCANNING SOURCE "+std::to_string(++sourceIndex)+" OF "+std::to_string(enabled);progress.Report(source.path);}
         if (!source.enabled || !IsDirectory(source.path)) continue;
         auto definition=std::find_if(libraries.begin(),libraries.end(),[&](const auto &l){return l.id==source.libraryId;});
+        if(definition==libraries.end() && PluginContentTypes::Owned(source.libraryId))continue;
         if(definition!=libraries.end()&&!definition->enabled) continue;
         const auto parser=definition==libraries.end()?source.platform:definition->parser;
         const auto firstNew = result.games.size();

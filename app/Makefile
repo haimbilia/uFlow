@@ -17,7 +17,7 @@ include $(DEVKITPRO)/wut/share/wut_rules
 WUMS_ROOT := $(DEVKITPRO)/wums
 TARGET := uFlow
 BUILD := build
-SOURCES := source vendor/monocypher vendor/fatfs vendor/bloopair/source
+SOURCES := source vendor/lua vendor/tinyxml2 vendor/monocypher vendor/fatfs vendor/bloopair/source
 DATA := data
 INCLUDES := vendor/bloopair/include
 

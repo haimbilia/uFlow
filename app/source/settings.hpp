@@ -59,6 +59,7 @@ struct UserSettings {
     int mediaLayout = 0;
     int thumbnailLayout = 0;
     int sortMode = 0;
+    std::string pluginSort, pluginFilter, pluginSubtitle;
     bool alphabetFilterMode = false;
     int skin = 1;
     std::string systemArtworkDirectory="fs:/vol/external01/wiiu/apps/uFlow/media/System Artwork";

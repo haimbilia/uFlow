@@ -1,3 +1,8 @@
+# Plugin runtime
+
+- The plugin host embeds Lua 5.4.9 with a restricted set of libraries. Its license is bundled in `app/content/licenses/lua.txt`.
+- TinyXML-2 11.0.0 parses metadata for optional media providers. The distribution license is included in the source headers.
+
 # Updater dependencies
 
 - Monocypher 4.0.2, including its optional Ed25519 implementation:

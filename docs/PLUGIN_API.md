@@ -1,8 +1,8 @@
 # Develop a uFlow plugin
 
-The uFlow plugin API lets you add commands to the dashboard, work with the current game library, and save preferences and plugin data between sessions. Players install a single `.ufplugin` file and find its commands and settings under **Settings → General → Plugins**.
+The uFlow plugin API lets you extend the game browser, register content types, and run tools in the background. Plugins can also add menu commands, native dialogs and settings, save data between sessions, and supply media. Players install a single `.ufplugin` file and find its commands and settings under **Settings → General → Plugins**.
 
-**Availability.** Plugin API 1 is planned for the next public release after 2026.12.2. The bookmark example requires a build with general plugin actions. GameTDB also works on the earlier media-provider preview.
+**Availability.** Plugin API 1 is planned for the next public release after 2026.12.2. Build the current public source to try all the examples on Wii U. Earlier preview builds support only a subset of these features. GameTDB also works on the earlier media-provider preview.
 
 ## Write your first plugin
 
@@ -54,9 +54,19 @@ return {
 4. Under **Library Bookmark → Settings**, turn **Show game name** off and try bookmarking again. The confirmation now reads “Bookmark saved.”
 5. To update a plugin, replace its inbox file and install it again. Keeping the same plugin ID and setting IDs preserves user data. Uninstalling unregisters the commands. Preferences, the plugin’s saved state, and any media it downloaded stay on the SD.
 
+For host regression tests on Linux, install a C++20 compiler, a C compiler, libcurl and zlib development headers. From the source checkout run `sh tools/test-plugin-api.sh /path/to/GameTDB.ufplugin`. Append `live` to also test real GameTDB transfers. The test uses a temporary library and both bundled examples.
+
+### Try the browser and launcher features
+
+Install [LibraryTools.ufplugin](https://raw.githubusercontent.com/haimbilia/uFlow/main/examples/plugins/LibraryTools.ufplugin) from the same inbox. Open **Find / Sort** in the game browser. Select **Developer, then title**, **Filter: With publisher**, or **Subtitle: Publisher and year**. Each selection applies independently. Choose **Filter: All games** or **Subtitle: Off** to clear it. Longer menus scroll with the D-pad.
+
+Under **Settings → Library**, add a content directory and select **DS homebrew**, point it at a directory containing your own `.nds` files, and scan. Library Tools declares the existing `noods` launcher as its default. Configure that launcher under **Settings → Launchers** before playing. Users can choose a different launcher for a content type, directory or individual title.
+
+Open **General → Plugins → Library Tools → Count publishers**. Press **B** to dismiss the confirmation or choose **Start count**. You can leave the menu while it runs. Reopen the plugin to see progress or cancel an active count. **Last publisher count** reads the most recent successful result.
+
 ## API 1 reference
 
-A `.ufplugin` is a Lua 5.4 text program of up to 256 KiB. Its first line is `-- uFlow plugin 1`. Return a descriptor table with the fields below. A plugin can expose menu actions, a media provider, or both.
+A `.ufplugin` is a Lua 5.4 text program of up to 256 KiB. Its first line is `-- uFlow plugin 1`. Return a descriptor table with the fields below. Declare the capabilities your plugin uses. At least one of `actions`, `filters`, `sorts`, `subtitles`, `jobs`, `contentTypes` or `media` is required.
 
 | Field | Contract |
 | --- | --- |
@@ -64,7 +74,10 @@ A `.ufplugin` is a Lua 5.4 text program of up to 256 KiB. Its first line is `-- 
 | `name`, `version` | User-facing strings of up to 80 and 32 bytes respectively. |
 | `settings` | Optional list of up to 16 switches with unique `id`, `label`, and boolean `enabled` default. Read the saved value with `isEnabled(id)`. |
 | `actions` | Up to 16 commands, in display order. Each has a unique `id` (1–48 lowercase letters, digits, or hyphens) and a nonempty `label` (up to 96 bytes). |
-| `run(actionId, view, state)` | Required when declaring actions. uFlow calls it when the user activates a command. |
+| `run(actionId, view, state, choice)` | Required when declaring actions. uFlow calls it when the user activates a command. |
+| `filters`, `sorts`, `subtitles` | Up to 16 named entries per list, each with an `id`, a `label`, and the callback described below. |
+| `contentTypes` | Up to 16 file-based library definitions. Each has an `id`, `name`, `extensions` and an existing `launcher` ID. |
+| `jobs` | Up to 16 user-started background utilities. Each has an `id`, `label` and `run` callback. Jobs and actions share a command ID namespace. |
 | `media` | Optional provider table. Registering it adds a download action to **Settings → Media** and the plugin’s own menu. |
 
 ### Library and selection
@@ -72,11 +85,33 @@ A `.ufplugin` is a Lua 5.4 text program of up to 256 KiB. Its first line is `-- 
 | Field or function | Result |
 | --- | --- |
 | `view.count`, `view.selected` | Number of games in the current filtered and sorted view, and the one-based selected position. An empty view has count and selection zero. |
-| `view.game(i)` | A table with `name`, `titleId`, `libraryId`, `publisher`, `favorite` and `installed`. An out-of-range index returns `nil`. Game data is read-only from the host’s perspective. |
+| `view.game(i)` | A table with `name`, `titleId`, `libraryId`, `publisher`, `developer`, `genre`, `region`, `year`, `players`, `favorite` and `installed`. An out-of-range index returns `nil`. Game data is read-only from the host’s perspective. |
 | `view.find(titleId, libraryId)` | One-based position of the first matching game in this view, or `nil`. Store identifiers to remember a game across sessions because positions can change. |
 | `view.language` | Console language tag, such as `en` or `fr`. |
 
 Return a short string to display a message, or a table such as `{ message = "Game selected.", select = 2 }` to also change the dashboard selection. Both table fields are optional. Messages can contain up to 256 bytes. Returning `nil` completes the command silently.
+
+### Filters, sorts and subtitles
+
+| Entry | Callback and result |
+| --- | --- |
+| `filters` | `match(game)` returns a boolean. The filter applies after the selected library, search and A–Z filter. |
+| `sorts` | `key(game)` returns an integer or a string up to 256 bytes. Use one type for every game. uFlow evaluates each key once for the view and sorts ascending, retaining title order for ties. |
+| `subtitles` | `text(game)` returns up to 160 bytes of text for the selected game. Return an empty string to hide the caption. |
+
+These callbacks receive the same game fields as `view.game(i)`. Use `isEnabled(id)` to read plugin options. Selections are saved using the package and rule IDs. Keep each callback short. An invalid return or execution error discards a partially evaluated rule.
+
+### Content types and launchers
+
+For example, `{ id="ds", name="DS homebrew", extensions={".nds"}, launcher="noods" }` registers a file-based type. Type IDs use lowercase letters, digits and hyphens. Their library ID is `plugin.<package-id>.<type-id>`. List 1–32 lowercase filename extensions, each starting with a dot. The launcher ID refers to a launcher already known to uFlow. The normal launcher settings and per-game overrides apply. A plugin neither bundles an emulator nor assigns a directory on the user's behalf.
+
+Removing a plugin removes its types from browsing and scanning. Configured directories and saved type customizations remain available for reinstall under the same ID.
+
+### Native dialogs and background jobs
+
+An action or job can declare `prompt = { title="…", text="…", choices={{id="start", label="Start"}} }`. Supply one to six choices. uFlow presents the dialog before running the command. The final callback argument is the selected choice ID, or `nil` for commands without a dialog. Back dismisses the dialog without executing the callback.
+
+A job's `run(view, state, report, choice)` receives a snapshot of the visible library and the selected game at the moment it starts. Call `report(percent, message)` with an integer from 0 to 100 and a status message up to 160 bytes. Long jobs must report at least once a minute. Return a short completion message or `nil`. The host supports one utility job at a time. Leaving Settings keeps it running. Cancelling, an error, or closing uFlow before completion discards pending state changes. Other plugins' ordinary commands remain available during the job.
 
 ### Plugin state and execution
 
@@ -98,4 +133,5 @@ Place `action`, `domains`, `record`, `key`, and the four callbacks below inside 
 ## Working examples
 
 - **Library Bookmark** uses the core API for commands, settings, library selection and saved state. [Example source](https://github.com/haimbilia/uFlow/blob/main/examples/plugins/LibraryBookmark.ufplugin)
+- **Library Tools** demonstrates filters, sort keys, selected-title captions, a DS content type, a confirmation dialog, a cancellable job and a saved result. [Installable source](https://github.com/haimbilia/uFlow/blob/main/examples/plugins/LibraryTools.ufplugin)
 - **GameTDB** uses the media provider interface to download front covers, full sleeves and game metadata. [GameTDB source and build instructions](https://github.com/haimbilia/GameTDB-Plugin-for-uFlow/tree/v1.0.0) · [Detailed provider fields and callbacks](https://github.com/haimbilia/GameTDB-Plugin-for-uFlow/blob/v1.0.0/API.md)

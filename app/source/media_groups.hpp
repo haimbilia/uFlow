@@ -12,7 +12,7 @@ inline std::string MediaGroupKey(const MediaSource &source) {
 }
 
 struct MediaDirectoryRow {
-    enum Kind { Header, Directory, Add, Scan, Help, SystemArtworkFolder } kind=Header;
+    enum Kind { Header, Directory, Add, Scan, Help, SystemArtworkFolder, Plugin } kind=Header;
     std::string key, label;
     int source=-1, directories=0;
     bool expanded=false;

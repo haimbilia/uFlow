@@ -1,5 +1,7 @@
 # Launchers
 
+A plugin can declare an existing launcher ID as the default for a new content type. For example, the Library Tools sample adds a DS homebrew library using the NooDS launcher. Configure the emulator normally. Directory and title overrides still take precedence. [Plugin example](../examples/plugins/LibraryTools.ufplugin)
+
 ## Single-file modules (new)
 
 Place `.ufmod` files in `sd:/wiiu/apps/uFlow/launchers/` and restart uFlow.

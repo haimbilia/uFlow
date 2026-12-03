@@ -1,5 +1,7 @@
 # Content types
 
+Plugins can register file-based types with default extensions and a launcher. After installing a plugin, choose its type when adding a content directory, then run **Scan Now**. Manage these types in the same editor as your own. Removing the plugin hides its types and keeps their directory assignments for reinstall. [Plugin developer guide](PLUGIN_API.md)
+
 Open Settings > Library > Manage Content Types > Add Content Type.
 
 Select Name or Extensions to edit text in the same window. Move around the keyboard with the D-pad/stick, press A to type, X to erase, Plus to accept, or B to cancel. Touch keys also work.

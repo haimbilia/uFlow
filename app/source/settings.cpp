@@ -112,6 +112,13 @@ UserSettings LoadSettings() {
             if(id.size()<128&&id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")==std::string::npos)settings.skinId=id;
             continue;
         }
+        const auto key=line.substr(0,separator);
+        if(key=="plugin_sort" || key=="plugin_filter" || key=="plugin_subtitle"){
+            auto id=line.substr(separator+1);if(!id.empty() && id.back()=='\r')id.pop_back();
+            if(id.size()<=113 && id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.")==id.npos)
+                (key=="plugin_sort"?settings.pluginSort:key=="plugin_filter"?settings.pluginFilter:settings.pluginSubtitle)=id;
+            continue;
+        }
         if(line.substr(0,separator)=="start_library") {
             auto id=line.substr(separator+1);
             if(!id.empty() && id.back()=='\r')id.pop_back();
@@ -176,6 +183,8 @@ bool SaveSettingsChecked(const UserSettings &settings) {
     output << "cover_zoom=" << std::clamp(settings.coverZoom, CoverZoom::Min, CoverZoom::Max) << '\n';
     output << "cover_layout=" << settings.coverLayout << '\n';
     output << "alphabet_default_filter=" << settings.alphabetFilterMode << '\n';
+    output << "plugin_subtitle=" << settings.pluginSubtitle << '\n';
+    output << "plugin_sort=" << settings.pluginSort << '\n' << "plugin_filter=" << settings.pluginFilter << '\n';
     output << "sort_mode=" << settings.sortMode << '\n';
     output << "system_artwork_directory=" << settings.systemArtworkDirectory << '\n';
     output << "skin_id=" << settings.skinId << '\n';
