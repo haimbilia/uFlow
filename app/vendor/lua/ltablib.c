@@ -273,6 +273,8 @@ static void set2 (lua_State *L, IdxT i, IdxT j) {
 ** index 'b' (according to the order of the sort).
 */
 static int sort_comp (lua_State *L, int a, int b) {
+  lua_Hook hook = lua_gethook(L);
+  if (hook) { lua_Debug ar = {}; ar.event = LUA_HOOKCOUNT; hook(L, &ar); }
   if (lua_isnil(L, 2))  /* no function? */
     return lua_compare(L, a, b, LUA_OPLT);  /* a < b */
   else {  /* function */

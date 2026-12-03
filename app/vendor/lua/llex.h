@@ -62,6 +62,7 @@ typedef struct Token {
 /* state of the lexer plus state of the parser when shared by all
    functions */
 typedef struct LexState {
+  unsigned int budgetticks;  /* uFlow: allow cancellation while parsing source */
   int current;  /* current character (charint) */
   int linenumber;  /* input line counter */
   int lastline;  /* line of last token 'consumed' */

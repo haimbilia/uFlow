@@ -6494,12 +6494,19 @@ public:
         else musicStatus_="PLAYING: "+preferences_.musicTrack;
     }
     void PauseMusic(bool pause) { music_.Pause(pause); }
-    void FinishSettingsSave(){DrainSettingsSave();}
+    void CancelPluginWorkers(){pluginJob_.Cancel();utilityJob_.Cancel();}
+    bool PluginWorkersRetired(){return pluginJob_.Retired() && utilityJob_.Retired();}
+    void DrainPluginWorkers(){
+        CancelPluginWorkers();
+        while(!PluginWorkersRetired())SDL_Delay(4);
+    }
+    void FinishSettingsSave(){DrainPluginWorkers();DrainSettingsSave();}
     void StopMusic() { StopVideo(false); glassBackground_.Stop(); music_.Stop(); menuSounds_.Stop(); }
     void MenuSound(MenuSounds::Cue cue) {
         if(!preview_){const auto start=ProfileClock();menuSounds_.Play(cue,preferences_.menuSoundsEnabled,preferences_.menuSoundsVolume);frameProfile_.menuSoundMaxUs=std::max(frameProfile_.menuSoundMaxUs,ProfileClock()-start);}
     }
     void PrepareSystemBackground() {
+        CancelPluginWorkers();
         FlushSettingsSave(true);
         
         CancelHomeSwipe();
@@ -6528,7 +6535,7 @@ public:
         const bool library=video_.CanStart();
         const bool details=detailsVideo_.CanStart();
         const bool theme=glassBackground_.Released();
-        return library&&details&&theme&&settingsWriter_.Idle();
+        return library&&details&&theme&&settingsWriter_.Idle()&&PluginWorkersRetired();
     }
     void ResumeSystemForeground() {
         DemoInput(true);
@@ -8843,10 +8850,11 @@ private:
             tab_=found==libraryTabs_.end()?0:static_cast<int>(found-libraryTabs_.begin());
             visualTab_=static_cast<float>(tab_);pendingTab_=-1;libraryFadePhase_=0;libraryFade_=1.f;
         }
-        RefreshVisibleSelection();
-        RefreshAdjacentCovers();
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(80);
+        RefreshVisibleSelection(deadline);
+        RefreshAdjacentCovers(deadline);
     }
-    void RefreshVisibleSelection() {
+    void RefreshVisibleSelection(std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(80)) {
         subtitleGame_=nullptr;
         visible_.clear();
         const auto library=CurrentLibraryId();
@@ -8856,17 +8864,17 @@ private:
             if(alphabetFilter_ && AlphabetBucket(game.name)!=alphabetFilter_)continue;
             visible_.push_back(index);
         }
-        SortAndFilterGames(visible_);
+        SortAndFilterGames(visible_,deadline);
         selected_ = visible_.empty() ? 0 : std::min(selected_, visible_.size() - 1);
     }
-    void RefreshAdjacentCovers() {
+    void RefreshAdjacentCovers(std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(80)) {
         adjacentLibraryCovers_.clear();
         if(libraryTabs_.size()>1)for(int step:{-1,1}) {
             const auto &library=libraryTabs_[(tab_+step+int(libraryTabs_.size()))%libraryTabs_.size()];
             std::vector<std::size_t> next;
             for(std::size_t i=0;i<games_.size();++i)
                 if(MatchesLibrarySearch(games_[i],library) && (!alphabetFilter_ || AlphabetBucket(games_[i].name)==alphabetFilter_))next.push_back(i);
-            SortAndFilterGames(next);
+            SortAndFilterGames(next,deadline);
             for(std::size_t i=0;i<std::min<std::size_t>(12,next.size());++i)adjacentLibraryCovers_.push_back({next[i],i>=4});
             if(preferences_.wrapNavigation)for(std::size_t i=0;i<std::min<std::size_t>(3,next.size());++i)
                 adjacentLibraryCovers_.push_back({next[next.size()-1-i],false});
@@ -12205,6 +12213,7 @@ int main(int, char **) {
                 heapOwnerWatch.Stop();
                 dashboard.StopScan();
                 updater.Stop();if(updateHomeBlocked){OSEnableHomeButtonMenu(true);updateHomeBlocked=false;}
+                dashboard.CancelPluginWorkers();
                 Trace("sdl-quit-event");
                 running = false;
                 dashboard.StopMusic();
@@ -12322,6 +12331,8 @@ int main(int, char **) {
         if(!updateChecked&&mounted&&ticks>5000){updater.Check(dashboard.AutomaticUpdateChecks());updateChecked=true;}
         const auto updateStatus=updater.Poll();dashboard.UpdateState(updateStatus);
         if(updateStatus.state==UFlowUpdate::State::Handoff){
+            dashboard.CancelPluginWorkers();
+            if(!dashboard.PluginWorkersRetired()){dashboard.Render(delta);continue;}
             updater.Stop();dashboard.StopMusic();dashboard.Render(delta);
             auto result=RPXLoader_PrepareLaunchFromSD(UFlowUpdate::HelperRelativePath);
             if(result==RPX_LOADER_RESULT_SUCCESS)result=RPXLoader_LaunchPreparedHomebrew();
@@ -12793,6 +12804,7 @@ int main(int, char **) {
     }
     heapOwnerWatch.Stop();
     freezeWatch.Transition("Final application teardown");
+    dashboard.DrainPluginWorkers();
     Trace("render-loop-stopped");
     }
     Trace("dashboard-destroyed");

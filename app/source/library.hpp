@@ -36,6 +36,8 @@ struct LibraryDefinition {
     std::string boxModel="auto",mediaModel="auto";
     int viewType=-1,viewLayout=0; // -1 inherits Display settings; otherwise a content-type override.
     int boxColor=-1; // -1 keeps skin/model material; otherwise packed 0xRRGGBB.
+    // Last package defaults allow an SD override to survive a package upgrade.
+    std::string pluginName,pluginExtensions,pluginLauncher;
 };
 
 struct GameMedia {

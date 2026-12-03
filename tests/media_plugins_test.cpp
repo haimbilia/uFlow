@@ -1,10 +1,30 @@
 #include "media_plugin_vm.hpp"
 #include "plugin_content_types.hpp"
+#include "plugin_artwork.hpp"
 #include <cassert>
 #include <chrono>
 #include <iostream>
 using namespace UFlowPlugins;
 namespace fs=std::filesystem;
+#ifdef UFLOW_PLUGIN_COMMIT_TEST
+#include <condition_variable>
+namespace {
+std::mutex publishMutex;
+std::condition_variable publishChanged;
+bool holdPublish=false, enteredPublish=false;
+}
+extern "C" int __real_rename(const char*,const char*);
+extern "C" int __wrap_rename(const char *from,const char *to){
+    if(std::string_view(to).ends_with("library-tools.state.json")){
+        std::unique_lock lock(publishMutex);
+        if(holdPublish){
+            enteredPublish=true;publishChanged.notify_all();
+            publishChanged.wait_for(lock,std::chrono::seconds(3),[]{return !holdPublish;});
+        }
+    }
+    return __real_rename(from,to);
+}
+#endif
 int main(int argc,char **argv){
     assert(argc>=2);fs::path app=fs::absolute("sd/wiiu/apps/uFlow");fs::create_directories(app);
     Store store(app);assert(store.Installed().empty() && store.Inbox().empty());
@@ -27,19 +47,31 @@ int main(int argc,char **argv){
     const std::string root=(app/"media").string();
     std::vector<MediaSource> sources={{MediaType::Cover,-1,root+"/shared"},{MediaType::Cover,-1,root+"/wii",true,0,"wii"},
         {MediaType::FullCover,-1,root+"/sleeves"},{MediaType::Metadata,-1,root+"/info"}};
+    assert(Artwork::Extension(std::string_view("\x89PNG\r\n\x1a\n",8))==nullptr);
+    assert(Artwork::Extension(std::string_view("\xff\xd8\xff",3))==nullptr);
+    auto twoLibraries=games;
+    twoLibraries.push_back(games[1]);twoLibraries.back().libraryId="second-wii";
+    auto scopedTitles=Titles(twoLibraries);assert(scopedTitles.size()==4);
+    sources.push_back({MediaType::Cover,-1,root+"/second",true,0,"second-wii"});
+    sources.push_back({MediaType::Metadata,-1,root+"/second-info",true,0,"second-wii"});
     if(argc>2){
+        fs::create_directories(root+"/wii");
+        std::ofstream(root+"/wii/rmge01.png",std::ios::binary)<<"partial transfer";
+        assert(!Artwork::Usable(root+"/wii/rmge01.png"));
         Job job;
         for(int pass=0;pass<3;++pass){
             if(pass==0){store.Set(p,"front",false);p=store.Installed().front();}
             if(pass==1){store.Set(p,"front",true);p=store.Installed().front();}
-            job.Start(p,titles,sources,"en");
+            job.Start(p,scopedTitles,sources,"en");
             while(job.Poll().busy)std::this_thread::sleep_for(std::chrono::milliseconds(50));
             auto s=job.Poll();std::cerr<<s.message<<'\n';
             assert(s.message.starts_with("Finished") && !s.failures);
-            assert(s.images==(pass<2?3u:0u) && s.metadata==(pass==0?3u:0u));
+            assert(s.images==(pass==0?3u:pass==1?4u:0u) && s.metadata==(pass==0?4u:0u));
             assert(job.TakeRefresh()==(pass<2));
         }
         assert(fs::exists(root+"/wii/rmge01.png") && !fs::exists(root+"/shared/rmge01.png"));
+        assert(job.Retired() && Artwork::Usable(root+"/wii/rmge01.png"));
+        assert(Artwork::Usable(root+"/second/rmge01.png") && fs::exists(root+"/second-info/rmge01.json"));
         EnrichLibraryMedia(games,{},&sources);
         for(const auto &g:games)assert(!g.description.empty()&&!g.coverPath.empty()&&!g.fullCoverPath.empty());
     }
@@ -59,6 +91,33 @@ int main(int argc,char **argv){
     store.Set(bookmark,"show-name",false);store.Uninstall(bookmark);store.Install(general);
     bookmark=Store(app).Installed().front();
     assert(invoke("recall",0).select==2 && invoke("remember",1).message=="Bookmark saved.");
+    games[1].titleId.clear();games[1].absolutePath="/roms/release-a/game.nds";
+    games[2].name=games[1].name;games[2].titleId.clear();games[2].absolutePath="/roms/release-b/game.nds";
+    assert(invoke("remember",1).message=="Bookmark saved.");
+    std::vector<size_t> reordered{0,2,1};
+    assert(store.RunAction(bookmark,"recall",{games,reordered,0,"en"}).select==3);
+    // A package may edit its own descriptor while running. Keep the registered callbacks.
+    VM callbacks(R"lua(-- uFlow plugin 1
+        local descriptor={api=1,id="callbacks",name="Callbacks",version="1"}
+        descriptor.subtitles={{id="label",label="Title",text=function(game)
+            descriptor.subtitles[1].text=function() return "changed" end
+            if game.name=="" then error("A game name is required") end
+            return game.name
+        end}}
+        return descriptor)lua");
+    callbacks.PushRule("label","subtitles","text",callbacks.info.subtitles);
+    GameEntry entry;entry.name="First";callbacks.Evaluate(entry);assert(callbacks.Subtitle()=="First");
+    entry.name.clear();bool missingName=false;
+    try{callbacks.Evaluate(entry);}catch(const std::runtime_error &e){missingName=std::string(e.what()).find("game name")!=std::string::npos;}
+    entry.name="Second";callbacks.Evaluate(entry);assert(missingName && callbacks.Subtitle()=="Second");
+    // Ordinary formatting requests outside the documented output size reject before allocating.
+    VM format(R"lua(-- uFlow plugin 1
+        return {api=1,id="format",name="Format",version="1",actions={{id="make",label="Make"}},
+            run=function(_,view,state) state.temp="pending";return string.rep("x",32769) end})lua");
+    PluginState draft;bool limited=false;
+    try{format.Invoke("make",{games,visible,0,"en"},draft,"",nullptr);}
+    catch(const std::runtime_error &e){limited=std::string(e.what()).find("repeat limit")!=std::string::npos;}
+    assert(limited && draft.empty());
     auto mixed=ReadPackage(source);
     const auto end=mixed.rfind("return ____exports");assert(end!=mixed.npos);
     mixed.replace(0,std::string("-- uFlow media plugin 1").size(),"-- uFlow plugin 1");
@@ -84,18 +143,45 @@ int main(int argc,char **argv){
     assert((items==std::vector<size_t>{2,0}));
     items={0,1,2};ApplyLibraryRule(tools,"developer",false,games,items);
     assert((items==std::vector<size_t>{1,2,0}));
+    const auto unchanged=items;
+    bool timedOut=false;
+    try{ApplyLibraryRule(tools,"developer",false,games,items,std::chrono::steady_clock::now());}
+    catch(const std::runtime_error&){timedOut=true;}
+    assert(timedOut && items==unchanged);
     SubtitleRenderer subtitle;assert(subtitle.Render(tools,"credits",games[0])=="Studio (2001)");
     assert(subtitle.Render(tools,"credits",games[1]).empty());
     assert(tools.contentTypes[0].id=="plugin.library-tools.ds" && tools.contentTypes[0].launcherId=="noods");
     auto custom=tools.contentTypes.front();custom.name="My DS";
     std::vector<LibraryDefinition> types={custom};PluginContentTypes::Replace(tools.contentTypes);
     PluginContentTypes::Merge(types);assert(types.size()==1 && types[0].name=="My DS");
+    auto upgraded=tools.contentTypes;upgraded[0].extensions+=",.new";
+    PluginContentTypes::Replace(upgraded);PluginContentTypes::Merge(types);
+    assert(types[0].extensions==upgraded[0].extensions && types[0].name=="My DS");
+    types[0].extensions=".mine";upgraded[0].extensions=".updated";
+    PluginContentTypes::Replace(upgraded);PluginContentTypes::Merge(types);assert(types[0].extensions==".mine");
     PluginContentTypes::Replace({});PluginContentTypes::Merge(types);assert(types.empty());
     assert(tools.prompts.at("tally").choices.front().id=="start");
     UtilityJob job;job.Start(store,tools,"tally",{games,visible,0,"en"},"start");
     while(job.Poll().busy)std::this_thread::sleep_for(std::chrono::milliseconds(2));
     assert(job.Poll().percent==100 && job.Poll().message=="2 of 3 games have a publisher.");
     assert(store.RunAction(tools,"result",{games,empty,0,"en"}).message==job.Poll().message);
+#ifdef UFLOW_PLUGIN_COMMIT_TEST
+    // Hold a real state file in the publish phase while the UI asks the worker to stop.
+    {std::lock_guard lock(publishMutex);holdPublish=true;}
+    games[0].publisher.clear();
+    job.Start(store,tools,"tally",{games,visible,0,"en"},"start");
+    {
+        std::unique_lock lock(publishMutex);
+        assert(publishChanged.wait_for(lock,std::chrono::seconds(2),[]{return enteredPublish;}));
+    }
+    auto beforeCancel=std::chrono::steady_clock::now();
+    job.Cancel();assert(!job.Retired());
+    assert(std::chrono::steady_clock::now()-beforeCancel<std::chrono::milliseconds(500));
+    {std::lock_guard lock(publishMutex);holdPublish=false;publishChanged.notify_all();}
+    while(!job.Retired())std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    assert(store.RunAction(tools,"result",{games,empty,0,"en"}).message=="1 of 3 games have a publisher.");
+    std::cout<<"PASS: handoff returns promptly during SD publication, waits for retirement and preserves committed state\n";
+#endif
     auto slow=app/"plugin-inbox/slow.ufplugin";
     std::ofstream(slow)<<"-- uFlow plugin 1\nreturn {api=1,id='slow',name='Slow',version='1',jobs={{id='wait',label='Wait',run=function(v,s,report) s.changed='yes';report(33,'Working');while true do end end}}}";
     auto slowPkg=store.Install(slow);
@@ -104,6 +190,7 @@ int main(int argc,char **argv){
     assert(job.Poll().percent==33);job.Cancel();
     while(job.Poll().busy)std::this_thread::sleep_for(std::chrono::milliseconds(2));
     assert(job.Poll().message=="Job cancelled." && !fs::exists(app/"plugins/slow.state.json"));
+    assert(job.Retired());
     store.Uninstall(tools);store.Uninstall(slowPkg);assert(store.Installed().empty());
     std::cout<<"PASS: filters, stable sort keys, subtitles, content type registration, dialog choices, background progress, cancellation and state rollback\n";
     if(argc>2)assert(fs::exists(root+"/wii/rmge01.png"));

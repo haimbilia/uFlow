@@ -93,7 +93,7 @@
         PluginContentTypes::Replace(std::move(types));
         libraries_=LoadLibraries();
     }
-    void SortAndFilterGames(std::vector<size_t> &view){
+    void SortAndFilterGames(std::vector<size_t> &view,std::chrono::steady_clock::time_point deadline){
         LibrarySort::Apply(view,games_,preferences_.pluginSort.empty()?preferences_.sortMode:0,history_);
         for(bool filter:{true,false}){
             auto &key=filter?preferences_.pluginFilter:preferences_.pluginSort;
@@ -101,8 +101,8 @@
             auto end=browserRules_.begin()+subtitleStart_;
             auto it=std::find_if(browserRules_.begin(),end,[&](const auto &r){return r.filter==filter && r.key==key;});
             if(it==end)continue;
-            try{UFlowPlugins::ApplyLibraryRule(plugins_.at(it->plugin),it->id,filter,games_,view);}
-            catch(const std::exception &err){SetStatus(it->label+": "+err.what(),6000);key.clear();QueueSettingsSave();}
+            try{UFlowPlugins::ApplyLibraryRule(plugins_.at(it->plugin),it->id,filter,games_,view,deadline);}
+            catch(const std::exception &err){SetStatus(it->label+": "+err.what(),6000);}
         }
     }
     void OpenPlugins(){
@@ -175,6 +175,9 @@
                 pluginRow_=0;break;
             case PluginPage::Inbox:{
                 if(pluginJob_.Poll().busy || utilityJob_.Poll().busy){pluginNotice_="Wait for the download to finish.";break;}
+                // Persist the outgoing descriptor baseline for rows from earlier preview builds.
+                if(std::any_of(libraries_.begin(),libraries_.end(),[](const auto &v){return !v.pluginName.empty();})
+                   && !SaveLibraries(libraries_,false))throw std::runtime_error("Could not save content type overrides");
                 auto p=pluginStore_.Install(pluginInbox_.at(pluginRow_));RefreshPluginCatalog();RebuildVisible(true);OpenPlugins();pluginNotice_="Installed "+p.name+" "+p.version;break;}
             case PluginPage::Manage:{
                 const int actions=static_cast<int>(activePlugin_.actions.size());

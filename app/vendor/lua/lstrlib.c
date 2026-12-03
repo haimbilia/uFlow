@@ -360,6 +360,8 @@ typedef struct MatchState {
   const char *src_end;  /* end ('\0') of source string */
   const char *p_end;  /* end ('\0') of pattern */
   lua_State *L;
+  unsigned int budgetticks;
+  int workleft;  /* uFlow: cumulative across all start positions */
   int matchdepth;  /* control for recursive depth (to avoid C stack overflow) */
   unsigned char level;  /* total number of captures (finished or unfinished) */
   struct {
@@ -467,8 +469,17 @@ static int matchbracketclass (int c, const char *p, const char *ec) {
 }
 
 
+static void patternbudget (MatchState *ms, int units) {
+  if ((ms->workleft -= units) < 0) luaL_error(ms->L, "Plugin pattern work limit");
+  if ((++ms->budgetticks & 127) == 0) {
+    lua_Hook hook = lua_gethook(ms->L);
+    if (hook) { lua_Debug ar = {}; ar.event = LUA_HOOKCOUNT; hook(ms->L, &ar); }
+  }
+}
+
 static int singlematch (MatchState *ms, const char *s, const char *p,
                         const char *ep) {
+  patternbudget(ms, 1 + (int)(ep - p));
   if (s >= ms->src_end)
     return 0;
   else {
@@ -570,7 +581,9 @@ static const char *match_capture (MatchState *ms, const char *s, int l) {
 static const char *match (MatchState *ms, const char *s, const char *p) {
   if (l_unlikely(ms->matchdepth-- == 0))
     luaL_error(ms->L, "pattern too complex");
-  init: /* using goto to optimize tail recursion */
+  init:
+  patternbudget(ms, 1 + (int)(ms->p_end - p));
+  /* using goto to optimize tail recursion */
   if (p != ms->p_end) {  /* end of pattern? */
     switch (*p) {
       case '(': {  /* start capture */
@@ -757,6 +770,8 @@ static int nospecials (const char *p, size_t l) {
 static void prepstate (MatchState *ms, lua_State *L,
                        const char *s, size_t ls, const char *p, size_t lp) {
   ms->L = L;
+  ms->workleft = 262144;
+  ms->budgetticks = 0;
   ms->src_init = s;
   ms->src_end = s + ls;
   ms->p_end = p + lp;

@@ -647,7 +647,7 @@ std::vector<LibraryDefinition> LoadLibraries() {
         library.extensions=Trim(parts[4]); try { library.enabled=std::stoi(parts[5])!=0; library.order=std::stoi(parts[6]); } catch(...) { continue; }
         if(parts.size()>7) library.launcherId=Trim(parts[7]);
         const auto extensions=Lower(library.extensions);
-        if(extensions==".nes")library.extensions=VCSystems::Find("nes")->extensions;
+        if(!PluginContentTypes::Owned(library.id) && extensions==".nes")library.extensions=VCSystems::Find("nes")->extensions;
         const auto preset=CaseProfiles::For(library.id,library.launcherId,library.extensions);
         library.caseWidthMm=preset.width;library.caseHeightMm=preset.height;library.caseThicknessMm=preset.thickness;
         // Old configurations have no dimensions; retain their platform defaults.
@@ -676,6 +676,10 @@ std::vector<LibraryDefinition> LoadLibraries() {
             if(type>=0&&type<CoverPresentation::TypeCount&&layout>=0&&layout<CoverPresentation::LayoutCount(type)){library.viewType=type;library.viewLayout=layout;}}
         if(parts.size()>17){try{size_t used=0;const auto field=Trim(parts[17]);const int color=std::stoi(field,&used);
             if(used==field.size()&&color>=-1&&color<=0xffffff)library.boxColor=color;}catch(...){} }
+        // A tagged tail is portable across public and console config variants.
+        for(size_t i=18;i+3<parts.size();++i)if(parts[i]=="@plugin-defaults-1"){
+            library.pluginName=parts[i+1];library.pluginExtensions=parts[i+2];library.pluginLauncher=parts[i+3];break;
+        }
         // Older installers wrote DVD dimensions for every system. Upgrade only
         // that legacy tuple; custom sizes and versioned saves remain untouched.
         if(parts.size()<12 && library.caseWidthMm==135 && library.caseHeightMm==190 && library.caseThicknessMm==14) {
@@ -706,7 +710,11 @@ bool SaveLibraries(const std::vector<LibraryDefinition> &libraries,bool invalida
     static unsigned serial=0;std::string temporary;struct stat info{};
     do{temporary=std::string(kLibrariesFile)+".write-"+std::to_string(++serial);}while(stat(temporary.c_str(),&info)==0);
     std::ostringstream output;
-    for(const auto &library:libraries) output<<library.id<<'\t'<<library.name<<'\t'<<DefaultLibraryId(library.parser)<<'\t'<<(library.launcher==GameLauncher::USBLoaderGX?"usbloadergx":"wiiflow")<<'\t'<<library.extensions<<'\t'<<library.enabled<<'\t'<<library.order<<'\t'<<library.launcherId<<'\t'<<library.caseWidthMm<<'\t'<<library.caseHeightMm<<'\t'<<library.caseThicknessMm<<"\t1\t"<<library.mediaByContentType<<'\t'<<library.boxModel<<'\t'<<library.mediaModel<<'\t'<<library.viewType<<'\t'<<library.viewLayout<<'\t'<<library.boxColor<<"\n";
+    for(const auto &library:libraries){
+        output<<library.id<<'\t'<<library.name<<'\t'<<DefaultLibraryId(library.parser)<<'\t'<<(library.launcher==GameLauncher::USBLoaderGX?"usbloadergx":"wiiflow")<<'\t'<<library.extensions<<'\t'<<library.enabled<<'\t'<<library.order<<'\t'<<library.launcherId<<'\t'<<library.caseWidthMm<<'\t'<<library.caseHeightMm<<'\t'<<library.caseThicknessMm<<"\t1\t"<<library.mediaByContentType<<'\t'<<library.boxModel<<'\t'<<library.mediaModel<<'\t'<<library.viewType<<'\t'<<library.viewLayout<<'\t'<<library.boxColor;
+        if(!library.pluginName.empty())output<<"\t\t@plugin-defaults-1\t"<<library.pluginName<<'\t'<<library.pluginExtensions<<'\t'<<library.pluginLauncher;
+        output<<'\n';
+    }
     // Keep customizations for a temporarily uninstalled plugin across unrelated edits.
     auto previous=SavedFile::Open(kLibrariesFile);
     for(std::string line;std::getline(previous,line);){

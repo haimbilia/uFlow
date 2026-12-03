@@ -1,6 +1,7 @@
 #pragma once
 #include "library.hpp"
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <mutex>
 #include <map>
@@ -14,8 +15,8 @@ struct MenuAction { std::string id, label; };
 struct Prompt { std::string title, text; std::vector<MenuAction> choices; };
 struct UtilityControl {
     std::atomic<bool> cancel{false};
-    std::mutex commitMutex;
-    bool committed=false;
+    enum class Phase { Working, Cancelled, Committing };
+    std::atomic<Phase> phase{Phase::Working};
     std::function<void(int,const std::string &)> report;
 };
 using PluginState = std::map<std::string,std::string>;
@@ -49,7 +50,8 @@ private:
 };
 // Applies one library extension atomically; callers keep the built-in order on failure.
 void ApplyLibraryRule(const Package &, const std::string &id, bool filter,
-                      const std::vector<GameEntry> &, std::vector<size_t> &indices);
+                      const std::vector<GameEntry> &, std::vector<size_t> &indices,
+                      std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max());
 class VM;
 class SubtitleRenderer {
     std::shared_ptr<VM> vm;
@@ -63,6 +65,7 @@ public:
     ~UtilityJob();
     void Start(Store,Package,std::string id,const ActionContext &,std::string choice);
     void Cancel();
+    bool Retired();
     Status Poll() const;
 private:
     mutable std::mutex mutex;
@@ -86,6 +89,7 @@ public:
     ~Job();
     void Start(Package plugin, std::vector<Title> titles, std::vector<MediaSource> sources, std::string language);
     void Cancel();
+    bool Retired();
     Status Poll() const;
     bool TakeRefresh();
 private:

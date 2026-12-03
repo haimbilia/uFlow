@@ -2,6 +2,7 @@
 #include "saved_file.hpp"
 #include "../vendor/picojson/picojson.h"
 #include <curl/curl.h>
+#include "plugin_artwork.hpp"
 #include <zlib.h>
 #include <chrono>
 #include <cctype>
@@ -18,19 +19,19 @@ static std::vector<fs::path> Packages(const fs::path &dir) {
     }
     std::sort(paths.begin(),paths.end());return paths;
 }
-static void Write(const fs::path &dest,const std::string &data,bool replace) {
+static bool Write(const fs::path &dest,const std::string &data,bool replace) {
     fs::create_directories(dest.parent_path());const auto tmp=dest.string()+".plugin-part";
     std::ofstream out(tmp,std::ios::binary|std::ios::trunc);out.write(data.data(),data.size());out.close();
     if(!out){std::remove(tmp.c_str());throw std::runtime_error("Could not write to SD");}
     if(replace){
-        if(SavedFile::Commit(tmp,dest.string()))return;
+        if(SavedFile::Commit(tmp,dest.string()))return true;
     }else{
         // Reserve a missing filename. Another provider or user file always wins.
         int fd=::open(dest.string().c_str(),O_CREAT|O_EXCL|O_WRONLY,0666);
-        if(fd<0 && errno==EEXIST){std::remove(tmp.c_str());return;}
+        if(fd<0 && errno==EEXIST){std::remove(tmp.c_str());return false;}
         if(fd>=0){
             ::close(fd);
-            if(SavedFile::Commit(tmp,dest.string()))return;
+            if(SavedFile::Commit(tmp,dest.string()))return true;
             std::remove(dest.string().c_str());
         }
     }
@@ -73,7 +74,7 @@ void Store::Uninstall(const Package &p) {
 }
 ActionResult Store::RunAction(const Package &p,const std::string &id,const ActionContext &ctx,const std::string &choice,UtilityControl *job) const {
     Require(p.path==root/(p.id+".ufplugin") && p.path.parent_path()==root,"Invalid plugin path");
-    VM vm(ReadPackage(p.path));
+    VM vm(ReadPackage(p.path),std::chrono::steady_clock::time_point::max(),job?&job->cancel:nullptr);
     Require(vm.info.id==p.id,"Installed plugin changed");
     vm.info.settings=p.settings;
     const auto file=root/(p.id+".state.json");
@@ -98,19 +99,24 @@ ActionResult Store::RunAction(const Package &p,const std::string &id,const Actio
     in.close();
     const auto original=state;
     auto result=vm.Invoke(id,ctx,state,choice,job);
-    std::unique_lock<std::mutex> commit;
-    if(job){commit=std::unique_lock(job->commitMutex);Require(!job->cancel,"Job cancelled");}
+    if(job){
+        auto phase=UtilityControl::Phase::Working;
+        Require(job->phase.compare_exchange_strong(phase,UtilityControl::Phase::Committing),"Job cancelled");
+    }
     if(state!=original){
         picojson::object fields;
         for(const auto &[key,value]:state)fields[key]=picojson::value(value);
         Write(file,picojson::value(fields).serialize(),true);
     }
-    if(job)job->committed=true;
     return result;
 }
 void ApplyLibraryRule(const Package &pkg,const std::string &id,bool filter,
-                      const std::vector<GameEntry> &games,std::vector<size_t> &indices) {
-    VM vm(ReadPackage(pkg.path));Require(vm.info.id==pkg.id,"Installed plugin changed");
+                      const std::vector<GameEntry> &games,std::vector<size_t> &indices,
+                      std::chrono::steady_clock::time_point deadline) {
+    using Clock=std::chrono::steady_clock;
+    deadline=std::min(deadline,Clock::now()+std::chrono::milliseconds(80));
+    auto check=[&]{Require(Clock::now()<deadline,"Library refresh time limit");};
+    check();VM vm(ReadPackage(pkg.path),deadline);Require(vm.info.id==pkg.id,"Installed plugin changed");
     vm.info.settings=pkg.settings;vm.PushRule(id,filter?"filters":"sorts",filter?"match":"key",filter?vm.info.filters:vm.info.sorts);
     std::vector<size_t> result;result.reserve(indices.size());
     if(filter){
@@ -123,10 +129,10 @@ void ApplyLibraryRule(const Package &pkg,const std::string &id,bool filter,
             Require(keys.empty() || key.index()==keys.front().first.index(),"Sort keys must use one type");
             keys.emplace_back(std::move(key),i);
         }
-        std::stable_sort(keys.begin(),keys.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+        std::stable_sort(keys.begin(),keys.end(),[&](const auto &a,const auto &b){check();return a.first<b.first;});
         for(const auto &entry:keys)result.push_back(entry.second);
     }
-    indices.swap(result);
+    check();indices.swap(result);
 }
 std::string SubtitleRenderer::Render(const Package &p,const std::string &id,const GameEntry &game) {
     if(!vm){
@@ -138,7 +144,13 @@ std::string SubtitleRenderer::Render(const Package &p,const std::string &id,cons
 }
 UtilityJob::~UtilityJob(){Cancel();if(thread.joinable())thread.join();}
 void UtilityJob::Cancel(){
-    std::lock_guard guard(control.commitMutex);if(!control.committed)control.cancel=true;
+    auto phase=UtilityControl::Phase::Working;
+    if(control.phase.compare_exchange_strong(phase,UtilityControl::Phase::Cancelled))control.cancel=true;
+}
+bool UtilityJob::Retired(){
+    if(Poll().busy)return false;
+    if(thread.joinable())thread.join();
+    return true;
 }
 UtilityJob::Status UtilityJob::Poll() const {std::lock_guard guard(mutex);return status;}
 void UtilityJob::Start(Store store,Package pkg,std::string id,const ActionContext &ctx,std::string choice){
@@ -148,10 +160,11 @@ void UtilityJob::Start(Store store,Package pkg,std::string id,const ActionContex
     for(auto i:ctx.visible){
         const auto &g=ctx.games.at(i);
         auto &copy=games.emplace_back();copy.name=g.name;copy.titleId=g.titleId;copy.libraryId=g.libraryId;
+        copy.absolutePath=g.absolutePath;copy.folder=g.folder;copy.installedTitleId=g.installedTitleId;
         copy.publisher=g.publisher;copy.developer=g.developer;copy.genre=g.genre;copy.releaseYear=g.releaseYear;
         copy.players=g.players;copy.region=g.region;copy.favorite=g.favorite;copy.installed=g.installed;
     }
-    control.cancel=false;control.committed=false;
+    control.cancel=false;control.phase=UtilityControl::Phase::Working;
     control.report=[this](int value,const std::string &message){
         std::lock_guard guard(mutex);status.percent=value;status.message=message;
     };
@@ -171,13 +184,12 @@ void UtilityJob::Start(Store store,Package pkg,std::string id,const ActionContex
     }catch(...){std::lock_guard guard(mutex);status={};throw;}
 }
 std::vector<Title> Titles(const std::vector<GameEntry> &games) {
-    std::vector<Title> out;std::set<std::pair<Platform,std::string>> seen;
+    std::vector<Title> out;
     for(const auto &g:games){
         if(g.platform==Platform::Files || !g.installPackages.empty() || (!g.vcSystem.empty() && g.vcSystem!="wiiu"))continue;
         auto stem=g.titleId;
         if(stem.empty() || stem.size()>64 || stem.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")!=stem.npos)continue;
         std::transform(stem.begin(),stem.end(),stem.begin(),[](unsigned char c){return std::tolower(c);});
-        if(!seen.emplace(g.platform,stem).second)continue;
         auto front=g.coverPath;
         if(front.ends_with("/meta/iconTex.tga") || front.ends_with("/meta/icon.tga") || front.find("/wiiu/apps/uFlow/cache/icons/")!=front.npos)front.clear();
         out.push_back({g.platform==Platform::WiiU?"wiiu":g.platform==Platform::Wii?"wii":"gamecube",stem,g.absolutePath,g.libraryId,g.mediaLibraryId,front,g.fullCoverPath,g.metadataPath,g.platform});
@@ -194,10 +206,10 @@ static std::string Folder(const std::vector<MediaSource> &sources,const Title &t
     return path;
 }
 static bool Present(const std::string &assigned,const std::string &dir,const std::string &stem,bool metadata){
-    if(dir.empty() || (!assigned.empty() && fs::is_regular_file(assigned)))return true;
+    if(dir.empty() || (!assigned.empty() && fs::is_regular_file(assigned) && (metadata || Artwork::Usable(assigned))))return true;
     static constexpr const char *metaSuffix[]={".ini",".json",nullptr},*imageSuffix[]={".jpg",".jpeg",".png",".tga",nullptr};
     for(auto suffix=metadata?metaSuffix:imageSuffix;*suffix;++suffix)
-        if(fs::exists(fs::path(dir)/(stem+*suffix)))return true;
+        if(auto file=fs::path(dir)/(stem+*suffix);fs::is_regular_file(file) && (metadata || Artwork::Usable(file)))return true;
     return false;
 }
 struct Transfer {
@@ -215,8 +227,20 @@ static std::string Fetch(VM &vm,CURL *curl,const std::string &url,size_t max,std
     Require(vm.Allows(url),"URL outside plugin domains");
     Transfer t{{},max,cancel};curl_easy_setopt(curl,CURLOPT_URL,url.c_str());
     curl_easy_setopt(curl,CURLOPT_WRITEDATA,&t);curl_easy_setopt(curl,CURLOPT_XFERINFODATA,&t);
+    std::unique_ptr<CURLM,decltype(&curl_multi_cleanup)> multi(curl_multi_init(),curl_multi_cleanup);
+    Require(bool(multi),"Cannot initialize plugin download");
     for(int attempt=0;attempt<2;++attempt){
-        t.body.clear();const auto result=curl_easy_perform(curl);long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
+        t.body.clear();
+        Require(curl_multi_add_handle(multi.get(),curl)==CURLM_OK,"Cannot start plugin download");
+        struct Detach { CURLM *multi;CURL *easy;~Detach(){curl_multi_remove_handle(multi,easy);} } detach{multi.get(),curl};
+        int active=0;
+        do{
+            if(cancel)throw std::runtime_error("Download cancelled");
+            Require(curl_multi_perform(multi.get(),&active)==CURLM_OK,"Plugin download failed");
+            if(active)Require(curl_multi_poll(multi.get(),nullptr,0,50,nullptr)==CURLM_OK,"Download wait failed");
+        }while(active);
+        int pending=0;const auto *msg=curl_multi_info_read(multi.get(),&pending);
+        const auto result=msg && msg->msg==CURLMSG_DONE?msg->data.result:CURLE_RECV_ERROR;long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
         if(cancel)throw std::runtime_error("Download cancelled");
         if(result==CURLE_OK && status==200)return std::move(t.body);
         if(result==CURLE_OK && (status==404 || status==410))return {};
@@ -273,6 +297,11 @@ template<class F> static void Records(const std::string &zip,const std::string &
 }
 Job::~Job(){Cancel();if(worker.joinable())worker.join();}
 void Job::Cancel(){cancel=true;}
+bool Job::Retired(){
+    if(Poll().busy)return false;
+    if(worker.joinable())worker.join();
+    return true;
+}
 Status Job::Poll()const {std::lock_guard guard(mutex);return state;}
 bool Job::TakeRefresh(){std::lock_guard guard(mutex);if(state.busy || !refresh)return false;refresh=false;return true;}
 void Job::Start(Package plugin,std::vector<Title> titles,std::vector<MediaSource> sources,std::string language) {
@@ -288,7 +317,7 @@ void Job::Start(Package plugin,std::vector<Title> titles,std::vector<MediaSource
     });}catch(...){std::lock_guard guard(mutex);state.busy=false;throw;}
 }
 void Job::Run(const Package &package,const std::vector<Title> &titles,const std::vector<MediaSource> &sources,const std::string &lang) {
-    VM vm(ReadPackage(package.path));Require(vm.info.id==package.id,"Plugin changed during launch");vm.info.settings=package.settings;
+    VM vm(ReadPackage(package.path),std::chrono::steady_clock::time_point::max(),&cancel);Require(vm.info.id==package.id,"Plugin changed during launch");vm.info.settings=package.settings;
     std::unique_ptr<CURL,decltype(&curl_easy_cleanup)> handle(curl_easy_init(),curl_easy_cleanup);
     Require(bool(handle),"Could not initialize HTTPS");auto *curl=handle.get();
 #ifndef UFLOW_PLUGIN_CA
@@ -301,7 +330,7 @@ void Job::Run(const Package &package,const std::vector<Title> &titles,const std:
     curl_easy_setopt(curl,CURLOPT_IPRESOLVE,CURL_IPRESOLVE_V4);curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT,10L);curl_easy_setopt(curl,CURLOPT_TIMEOUT,60L);
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,Transfer::Receive);curl_easy_setopt(curl,CURLOPT_XFERINFOFUNCTION,Transfer::Progress);curl_easy_setopt(curl,CURLOPT_NOPROGRESS,0L);
-    using Requests=std::map<std::string,std::vector<fs::path>>;
+    using Requests=std::map<std::string,std::set<fs::path>>;
     std::map<std::string,Requests> databases;
     int consecutiveErrors=0;
     for(const auto &t:titles){
@@ -321,7 +350,7 @@ void Job::Run(const Package &package,const std::vector<Title> &titles,const std:
             const auto meta=Folder(sources,t,MediaType::Metadata);
             if(!Present(t.existingMetadata,meta,t.titleId,true)){
                 const auto url=vm.Text("database",{t.platform});
-                if(!url.empty())databases[url][id].push_back(fs::path(meta)/(t.titleId+".json"));
+                if(!url.empty())databases[url][id].insert(fs::path(meta)/(t.titleId+".json"));
             }
             try{
                 for(const auto type:{MediaType::Cover,MediaType::FullCover}){
@@ -332,10 +361,15 @@ void Job::Run(const Package &package,const std::vector<Title> &titles,const std:
                     for(const auto &url:urls){
                         if(cancel)return;
                         auto bytes=Fetch(vm,curl,url,8*1024*1024,cancel);
-                        const bool png=bytes.starts_with("\x89PNG\r\n\x1a\n");
-                        if(!png && !bytes.starts_with("\xff\xd8\xff"))continue;
-                        Write(fs::path(dir)/(t.titleId+(png?".png":".jpg")),bytes,false);
-                        std::lock_guard guard(mutex);++state.images;refresh=true;saved=true;break;
+                        const auto suffix=Artwork::Extension(bytes);
+                        if(!suffix)continue;
+                        const auto dest=fs::path(dir)/(t.titleId+suffix);
+                        if(cancel)return;
+                        const bool repair=fs::is_regular_file(dest) && !Artwork::Usable(dest);
+                        if(cancel)return;
+                        const bool wrote=Write(dest,bytes,repair);
+                        if(wrote){std::lock_guard guard(mutex);++state.images;refresh=true;}
+                        saved=true;break;
                     }
                     if(!urls.empty() && !saved){std::lock_guard guard(mutex);++state.missing;}
                 }
@@ -364,7 +398,8 @@ void Job::Run(const Package &package,const std::vector<Title> &titles,const std:
                 root["details"]=picojson::value(details);auto json=picojson::value(root).serialize(true);
                 for(const auto &path:it->second){
                     if(cancel)return false;
-                    Write(path,json,false);std::lock_guard guard(mutex);++state.metadata;refresh=true;
+                    if(!Write(path,json,false))continue;
+                    std::lock_guard guard(mutex);++state.metadata;refresh=true;
                 }
             }
             requests.erase(it);return !requests.empty();

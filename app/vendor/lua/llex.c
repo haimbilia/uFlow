@@ -29,7 +29,11 @@
 
 
 
-#define next(ls)	(ls->current = zgetc(ls->z))
+static void pollbudget (lua_State *L) {
+  lua_Hook hook = lua_gethook(L);
+  if (hook) { lua_Debug ar = {}; ar.event = LUA_HOOKCOUNT; hook(L, &ar); }
+}
+#define next(ls) ((void)((++(ls)->budgetticks & 1023) == 0 ? (pollbudget((ls)->L), 0) : 0), (ls)->current = zgetc((ls)->z))
 
 
 
@@ -168,6 +172,7 @@ void luaX_setinput (lua_State *L, LexState *ls, ZIO *z, TString *source,
                     int firstchar) {
   ls->t.token = 0;
   ls->L = L;
+  ls->budgetticks = 0;
   ls->current = firstchar;
   ls->lookahead.token = TK_EOS;  /* no look-ahead token */
   ls->z = z;

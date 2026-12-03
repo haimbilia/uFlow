@@ -21,6 +21,19 @@ inline void Merge(std::vector<LibraryDefinition> &types) {
     std::erase_if(types,[&](const auto &v){return Owned(v.id) && !contains(registered,v.id);});
     int order=0;
     for(const auto &v:types)order=std::max(order,v.order+1);
-    for(auto v:registered)if(!contains(types,v.id)){v.order=order++;types.push_back(std::move(v));}
+    for(const auto &definition:registered){
+        auto saved=std::find_if(types.begin(),types.end(),[&](const auto &v){return v.id==definition.id;});
+        if(saved==types.end()){
+            types.push_back(definition);
+            saved=std::prev(types.end());saved->order=order++;
+        }else if(!saved->pluginName.empty()){
+            if(saved->name==saved->pluginName)saved->name=definition.name;
+            if(saved->extensions==saved->pluginExtensions)saved->extensions=definition.extensions;
+            if(saved->launcherId==saved->pluginLauncher)saved->launcherId=definition.launcherId;
+        }
+        saved->pluginName=definition.name;
+        saved->pluginExtensions=definition.extensions;
+        saved->pluginLauncher=definition.launcherId;
+    }
 }
 }

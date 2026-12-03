@@ -70,6 +70,10 @@ $(OUTPUT).wuhb: $(OUTPUT).rpx $(wildcard ../content/controllers/*) ../content/ui
 $(OUTPUT).rpx: $(OUTPUT).elf
 $(OUTPUT).elf: $(OFILES) $(foreach dir,$(LIBDIRS),$(wildcard $(dir)/lib/libSDL2.a))
 $(OFILES_SOURCES): $(HFILES)
+# Lua's protected calls unwind C++ callback frames, including their RAII objects.
+$(notdir $(patsubst %.c,%.o,$(wildcard $(TOPDIR)/vendor/lua/*.c))): %.o: %.c $(TOPDIR)/Makefile $(TOPDIR)/source/plugin_lua_build.hpp $(TOPDIR)/source/plugin_lua_config.hpp
+	$(CXX) $(CXXFLAGS) -x c++ -include $(TOPDIR)/source/plugin_lua_build.hpp -MMD -MP -MF $(DEPSDIR)/$*.d -c $< -o $@
+
 %.ttf.o %_ttf.h: %.ttf
 	@echo $(notdir $<)
 	$(bin2o)
