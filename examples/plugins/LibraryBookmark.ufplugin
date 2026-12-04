@@ -1,0 +1,37 @@
+-- uFlow plugin 1
+return {
+    api = 1,
+    id = "library-bookmark",
+    name = "Library Bookmark",
+    version = "1.1",
+    settings = {
+        { id = "show-name", label = "Show game name", enabled = true }
+    },
+    actions = {
+        { id = "remember", label = "Bookmark current game" },
+        { id = "recall", label = "Go to bookmarked game" }
+    },
+
+    run = function(action, view, state)
+        if action == "remember" then
+            local game = view.game(view.selected)
+            if not game then return "Select a game first." end
+            if game.entryKey == "" then return "This entry has no persistent identity." end
+            state.key = game.entryKey
+            state.title, state.library = nil, nil
+            if isEnabled("show-name") and #game.name <= 160 then
+                return "Bookmarked: " .. game.name
+            end
+            return "Bookmark saved."
+        end
+
+        if not state.key and not state.title then return "Save a bookmark first." end
+        local index
+        if state.key then index = view.findKey(state.key)
+        else index = view.find(state.title, state.library) end
+        if index then
+            return { select = index, message = "Bookmarked game selected." }
+        end
+        return "The bookmarked game is outside the current library view."
+    end
+}
