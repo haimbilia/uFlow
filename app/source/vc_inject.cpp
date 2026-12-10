@@ -196,6 +196,73 @@ void Apply(const Settings &s,const BasePlan &plan,const std::string &stage,const
 }
 }
 std::string CheckBase(const Settings &s){try{Inspect(s);return {};}catch(const Failure &f){return f.text;}catch(const std::exception &e){return e.what();}catch(...){return "INVALID VC BASE";}}
+namespace {
+std::string BasePrefPath(const GameEntry& game){
+    SHA h;h.Add(game.absolutePath.data(),game.absolutePath.size());
+    return sd+"wiiu/apps/uFlow/vc-bases/"+h.End()+".cfg";
+}
+std::string CartridgeHeader(const std::string& file){
+    unsigned char h[64];std::ifstream in(file,std::ios::binary);
+    if(!in.read(reinterpret_cast<char*>(h),sizeof(h)))return {};
+    const uint32_t magic=(uint32_t(h[0])<<24)|(uint32_t(h[1])<<16)|(uint32_t(h[2])<<8)|h[3];
+    const int swap=magic==0x80371240?0:magic==0x37804012?1:magic==0x40123780?3:-1;
+    if(swap<0)return {};
+    std::string header(64,'\0');for(int i=0;i<64;++i)header[i]=char(h[i^swap]);
+    return header;
+}
+std::string CartridgeID(const std::string& file){
+    const auto header=CartridgeHeader(file);return header.empty()?std::string():header.substr(0x3b,4);
+}
+}
+bool GoldenEyeUSA(const GameEntry& game){
+    return VCSystems::File(game.absolutePath)=="n64" && CartridgeID(game.absolutePath)=="NGEE";
+}
+std::string BasePreference(const GameEntry& game){
+    auto input=SavedFile::Open(BasePrefPath(game));std::string line;std::getline(input,line);
+    return UFlowRom::RelativePath(line)?line:std::string();
+}
+bool SetBasePreference(const GameEntry& game,const std::string& path){
+    if((!path.empty()&&!UFlowRom::RelativePath(path))||!Parents("wiiu/apps/uFlow/vc-bases"))return false;
+    const auto file=BasePrefPath(game);
+    return Write(file+".tmp",path+"\n")&&SavedFile::Commit(file+".tmp",file);
+}
+std::vector<BaseChoice> InstalledBases(const GameEntry& game,const Settings& settings){
+    const auto root="wiiu/vc-bases/"+settings.system;
+    std::set<std::string> paths;
+    if(DIR* d=opendir((sd+root).c_str())){
+        while(auto* e=readdir(d)){
+            const std::string name=e->d_name;
+            if(UFlowRom::RelativePath(name))paths.insert(root+"/"+name);
+        }
+        closedir(d);
+    }
+    paths.insert(settings.base);paths.insert(BasePreference(game));
+    std::vector<BaseChoice> options;
+    for(const auto& path:paths){
+        if(!UFlowRom::RelativePath(path)||!Dir(sd+path+"/code")||!Dir(sd+path+"/content"))continue;
+        auto meta=Read(sd+path+"/meta/meta.xml",65536);
+        if(meta.empty())continue;
+        auto name=Xml(meta,"shortname_en");if(name.empty())name=path.substr(path.rfind('/')+1);
+        bool fzero=false;
+        if(settings.system=="n64"){
+            const auto romdir=sd+path+"/content/rom/";
+            DIR* d=opendir(romdir.c_str());if(!d)continue;
+            while(auto* e=readdir(d))if(UFlowRom::RelativePath(e->d_name)&&CartridgeID(romdir+e->d_name)=="CFZE"){fzero=true;break;}
+            closedir(d);
+        }
+        options.push_back({path,name,Xml(meta,"title_id"),fzero});
+    }
+    return options;
+}
+std::string ApplyBasePreference(const GameEntry& game,Settings& settings){
+    const auto chosen=BasePreference(game);
+    if(!chosen.empty()){settings.base=chosen;return {};}
+    if(GoldenEyeUSA(game)){
+        for(const auto& base:InstalledBases(game,settings))if(base.recommended){settings.base=base.path;return {};}
+        return "F-ZERO X (USA) BASE MISSING - CHOOSE A VC BASE IN LAUNCH OPTIONS";
+    }
+    return {};
+}
 std::string Prepare(GameEntry &game,const Settings &s,Progress progress){try{
     Require(UFlowRom::File(game.absolutePath),"ORIGINAL ROM REQUIRED TO INJECT / RE-INJECT");
     Tick(progress,"CHECKING VC BASE");
@@ -231,10 +298,13 @@ std::string Prepare(GameEntry &game,const Settings &s,Progress progress){try{
             const auto selected=N64Profile::Select(cartridge,names,[&](const std::string &name){return VCFormat::Read(configs+name,128*1024);});
             iniSource=selected.source;ini=selected.text;
         }
+        if(iniSource=="generic" && GoldenEyeUSA(game) && BasePreference(game).empty())
+            return "GOLDENEYE VC PROFILE MISSING - PLACE THE .INI BESIDE THE ROM AS "+rom.substr(rom.rfind('/')+1)+".ini";
         const auto profileKey=std::string(N64Profile::Version)+"\n"+iniSource+"\n"+ini;
         build.Add(profileKey.data(),profileKey.size());
         Tick(progress,"N64 PROFILE: "+iniSource);
     }
+    const std::string baseRecordVersion="UFLOW-BASE-SELECTION-1";build.Add(baseRecordVersion.data(),baseRecordVersion.size());
     const auto cache=Cache(s.system);
     const auto root=sd+s.base+"/";std::vector<File> files;for(const char *part:{"code/","content/","meta/"})Walk(root,part,files);
     uint64_t bytes=compressBound(static_cast<uLong>(st.st_size))+65536,baseBytes=0,done=0;std::string rpx;
@@ -281,6 +351,7 @@ std::string Prepare(GameEntry &game,const Settings &s,Progress progress){try{
             VCFormat::Write(stage+"/"+N64Profile::Marker,std::string(N64Profile::Version)+"\n"+iniSource+"\n");
         }
         if(s.system=="ds"&&(s.brightness>=0||s.upscale>=0)){auto json=Read(stage+"/content/0010/configuration_cafe.json");Require(!json.empty(),"BASE CONFIGURATION_CAFE.JSON MISSING");PatchNumber(json,"Brightness",s.brightness);PatchNumber(json,"PixelArtUpscaler",s.upscale);Require(Write(stage+"/content/0010/configuration_cafe.json",json),"CANNOT WRITE DISPLAY CONFIG");}
+        Require(Write(stage+"/uflow.vc-base",s.base+"\n"),"CANNOT WRITE VC BASE RECORD");
         std::vector<File> stagedFiles;Walk(stage+"/","",stagedFiles);uint64_t actualBytes=0;
         for(const auto &f:stagedFiles)actualBytes+=f.size;
         Require(used+actualBytes+65536<=uint64_t(s.cacheMiB)*1024*1024,"VC CACHE LIMIT REACHED AFTER COMPRESSION - INCREASE LIMIT");
@@ -293,7 +364,11 @@ std::string Prepare(GameEntry &game,const Settings &s,Progress progress){try{
     result.privateInjectionStage=!reuse;
     result.absolutePath=output;const auto relative=output.substr(sd.size());result.titleId=Xml(Read(output+"/code/app.xml"),"title_id");
     result.rpxRelative=relative+"/"+rpx;result.codeRelative=relative+"/code";result.contentRelative=relative+"/content";
-    result.saveRelative="wiiu/vc-saves/"+s.system+"/"+romHash+"/"+result.titleId;
+    const auto savePrefix="wiiu/vc-saves/"+s.system+"/"+romHash+"/";
+    result.saveRelative=savePrefix+result.titleId;
+    GameEntry oldRom,oldTarget;
+    if(VCPackage::Load(VCPackage::Path(game),oldRom,oldTarget) && oldRom.absolutePath==rom &&
+       oldTarget.saveRelative.rfind(savePrefix,0)==0)result.saveRelative=oldTarget.saveRelative;
     Require(result.rpxRelative.size()<0x280&&result.contentRelative.size()<0x280,"CACHE PATH TOO LONG");
     error=ValidateRawGame(result);Require(error.empty(),error);Tick(progress,"INJECTION READY");game=std::move(result);return {};
 }catch(const Failure &f){return f.text;}catch(const std::exception &e){return e.what();}}
@@ -394,7 +469,43 @@ std::string LaunchSaved(GameEntry &rom,Progress progress) {
 std::string LaunchOrPrepare(GameEntry &rom,const Settings &settings,Progress progress) {
     if(rom.platform!=Platform::Files||!VCSystems::Find(settings.system)||VCSystems::File(rom.absolutePath)!=settings.system)
         return "ROM DOES NOT MATCH VC INJECTION SYSTEM";
-    if(HasSaved(rom))return LaunchSaved(rom,progress);
+    GameEntry saved;
+    if(ReadSaved(rom,saved)){
+        if(!UFlowRom::File(rom.absolutePath) && BasePreference(rom).empty())return LaunchSaved(rom,progress);
+        const auto recorded=Read(saved.absolutePath+"/uflow.vc-base",4096);
+        bool current=recorded==settings.base+"\n" ||
+            (recorded.empty() && BasePreference(rom).empty() && !GoldenEyeUSA(rom));
+        if(current && settings.system=="n64" && UFlowRom::File(rom.absolutePath)){
+            const auto stamp=Read(saved.absolutePath+"/"+N64Profile::Marker,512);
+            const auto first=stamp.find('\n'),last=stamp.rfind('\n');
+            const auto src=first<last?stamp.substr(first+1,last-first-1):std::string();
+            const bool sidecar=UFlowRom::File(rom.absolutePath+".ini");
+            current=(src=="sidecar")==sidecar;
+            if(current && !sidecar && Dir(sd+settings.base+"/content/config")){
+                const auto header=CartridgeHeader(rom.absolutePath);
+                if(!header.empty()){
+                    const auto config=sd+settings.base+"/content/config/";
+                    std::vector<std::string> names;
+                    if(DIR* d=opendir(config.c_str())){
+                        while(auto* e=readdir(d))names.emplace_back(e->d_name);
+                        closedir(d);
+                    }
+                    try{
+                        const auto profile=N64Profile::Select(header,names,[&](const auto& n){return VCFormat::Read(config+n,128*1024);});
+                        current=profile.source==src;
+                    }catch(const std::exception& e){return e.what();}
+                }
+            }
+            if(current && (sidecar || (src!="generic" && UFlowRom::RelativePath(src) && Dir(sd+settings.base)))){
+                const auto dir=saved.absolutePath+"/content/rom/";
+                std::vector<File> files;try{Walk(dir,"",files);}catch(...){current=false;}
+                const auto input=sidecar?rom.absolutePath+".ini":sd+settings.base+"/content/config/"+src;
+                current=current && files.size()==1 && UFlowRom::File(input) &&
+                    Read(input,128*1024)==Read(saved.absolutePath+"/content/config/"+files.front().relative+".ini",128*1024);
+            }
+        }
+        if(current)return LaunchSaved(rom,progress);
+    }
     auto candidate=rom;auto build=settings;
     // A missing saved result can leave an incomplete cache at its old key.
     // Build privately rather than trusting or overwriting that old directory.

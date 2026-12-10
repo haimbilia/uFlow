@@ -2,6 +2,7 @@
 #include "library.hpp"
 #include "vc_systems.hpp"
 #include <functional>
+#include <vector>
 #include <string>
 
 namespace VCInject {
@@ -17,6 +18,12 @@ struct Settings {
 using Progress = std::function<bool(const std::string &, unsigned long long, unsigned long long)>;
 Settings Load(const std::string &id);
 bool Save(const std::string &id, const Settings &settings);
+struct BaseChoice {std::string path,name,titleId;bool recommended=false;};
+std::vector<BaseChoice> InstalledBases(const GameEntry&,const Settings&);
+std::string BasePreference(const GameEntry&);
+bool SetBasePreference(const GameEntry&,const std::string&);
+bool GoldenEyeUSA(const GameEntry&);
+std::string ApplyBasePreference(const GameEntry&,Settings&);
 std::string CheckBase(const Settings &settings);
 // No writes to source/base/installed titles. Completed generations are immutable.
 // Preparation uses private cache staging; publication moves new output beside the ROM.

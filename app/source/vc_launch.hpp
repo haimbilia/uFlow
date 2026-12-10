@@ -11,7 +11,7 @@ inline std::string VCInjectionProfile(const LauncherModule *module,const GameEnt
         return "ROM DOES NOT MATCH VC INJECTION MODULE";
     settings=VCInject::Load(profile);
     settings.system=system; // System comes from the validated module, not a DS default.
-    return {};
+    return VCInject::ApplyBasePreference(rom,settings);
 }
 
 inline std::string ConfigureVCLaunch(GameEntry &rom,const LauncherModule *module,

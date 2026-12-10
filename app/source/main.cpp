@@ -25,6 +25,7 @@
 #include <coreinit/launch.h>
 #endif
 #include "vc_launch.hpp"
+#include "vc_package.hpp"
 #include "injection_dialog.hpp"
 #include "preparation_progress.hpp"
 #include "update_model.hpp"
@@ -152,8 +153,8 @@ struct HomebrewLaunchPlan {
 
 // Launch Options (Minus by default) chooses how a title starts, this time only:
 // any compatible launcher, or Nintendo VC / injection for authored Wii VC titles.
-enum class LaunchMethod { Default, NintendoVC, Injection, Launcher };
-struct LaunchOption { std::string title, note; LaunchMethod method = LaunchMethod::Default; std::string launcher; bool available = true; };
+enum class LaunchMethod { Default, NintendoVC, Injection, Launcher, BaseValue, BaseFolder };
+struct LaunchOption { std::string title, note; LaunchMethod method = LaunchMethod::Default; std::string launcher; bool available = true; bool canChangeBase = false; };
 
 #ifndef UFLOW_HOST_PREVIEW
 using LaunchLooseFn = RPXLoaderStatus (*)(const char *, const char *, const char *, const char *,
@@ -5042,7 +5043,7 @@ public:
         if(launcher==launchers_.end()||!launcher->enabled||launcher->kind!=LauncherKind::DSInjection||
            !LauncherAccepts(*launcher,game.platform)||!LauncherMatchesFile(*launcher,game.absolutePath))return false;
         DismissVideo();status_.clear();detailsBackdropReady_=false;injectionGame_=game;
-        if(pendingInjection_.empty()&&!VCInject::HasSaved(game)){injectionDialog_.Ask(game.name);return true;}
+        if(pendingInjection_.empty()&&!VCInject::HasSaved(game)&&VCInject::BasePreference(game).empty()&&!VCInject::GoldenEyeUSA(game)){injectionDialog_.Ask(game.name);return true;}
         injectionDialog_.Start(game.name);return false;
     }
     bool ConsumeInjectionLaunch(GameEntry &game){
@@ -5886,15 +5887,69 @@ public:
                 case LauncherKind::VirtualConsole: note="Prepared Virtual Console injection"; break;
             }
             if(id==current)note+="  (default)";
-            options.push_back({l->name,note,LaunchMethod::Launcher,id});
+            options.push_back({l->name,note,LaunchMethod::Launcher,id,true,l->kind==LauncherKind::DSInjection});
         }
         return options;
     }
+    std::string basePickerLauncher_;
+    bool browsingBaseFolders_=false;
+    void ShowBaseFolder(const std::string& path){
+        const std::string root="fs:/vol/external01";
+        std::vector<std::string> folders;
+        const auto absolute=path.empty()?root:root+"/"+path;
+        DIR* dir=opendir(absolute.c_str());
+        if(!dir){SetStatus("CANNOT OPEN BASE DIRECTORY");return;}
+        while(auto* entry=readdir(dir)){
+            const std::string name=entry->d_name;
+            if(UFlowRom::RelativePath(name)&&VCPackage::Directory(absolute+"/"+name))folders.push_back(name);
+        }
+        closedir(dir);std::sort(folders.begin(),folders.end());
+        browsingBaseFolders_=true;launchOptionsName_="SD:/"+path;
+        launchOptions_.clear();launchOptionsFooter_=-1;launchOptionsChoice_=0;
+        if(!path.empty()){
+            launchOptions_.push_back({"Use this base folder",path,LaunchMethod::BaseValue,path});
+            launchOptions_.push_back({"Parent folder","",LaunchMethod::BaseFolder,path.substr(0,path.rfind('/')==std::string::npos?0:path.rfind('/'))});
+        }
+        for(const auto& name:folders)launchOptions_.push_back({name,"Folder",LaunchMethod::BaseFolder,path.empty()?name:path+"/"+name});
+        if(launchOptions_.empty())launchOptions_.push_back({"No folders","",LaunchMethod::BaseFolder,{},false});
+    }
+    void OpenBasePicker(const GameEntry& game,std::string launcher){
+        auto settings=VCInject::Load(launcher);settings.system=VCSystems::File(game.absolutePath);
+        const auto selected=VCInject::BasePreference(game);
+        const bool goldenEye=VCInject::GoldenEyeUSA(game);
+        const auto bases=VCInject::InstalledBases(game,settings);
+        const bool recommended=std::any_of(bases.begin(),bases.end(),[](const auto& b){return b.recommended;});
+        GameEntry identity,prepared;
+        VCPackage::Load(VCPackage::Path(game),identity,prepared);
+        launchOptions_.clear();launchOptionsChoice_=0;launchOptionsFooter_=-1;
+        launchOptions_.push_back({"Automatic",goldenEye?(recommended?"F-Zero X (USA) - recommended":"F-Zero X (USA) - missing"):"Use the launcher base",LaunchMethod::BaseValue,{}});
+        for(const auto& b:bases){
+            std::string note=b.path;
+            if(goldenEye && b.recommended)note="Recommended  -  "+note;
+            if(!prepared.titleId.empty() && b.titleId==prepared.titleId)note="Current injection  -  "+note;
+            if(b.path==selected)launchOptionsChoice_=int(launchOptions_.size());
+            launchOptions_.push_back({b.name,note,LaunchMethod::BaseValue,b.path});
+        }
+        if(!selected.empty() && launchOptionsChoice_==0){
+            launchOptionsChoice_=int(launchOptions_.size());
+            launchOptions_.push_back({"Missing base",selected,LaunchMethod::BaseValue,selected,false});
+        }
+        launchOptions_.push_back({"Choose another base...","Browse folders on the SD card",LaunchMethod::BaseFolder,{}});
+        browsingBaseFolders_=false;basePickerLauncher_=launcher;launchOptionsName_="VC base - "+game.name;
+    }
+    void CloseBasePicker(const GameEntry& game){
+        launchOptions_=LaunchOptionsFor(game);launchOptionsName_=game.name;
+        launchOptionsChoice_=0;
+        for(size_t i=0;i<launchOptions_.size();++i)
+            if(launchOptions_[i].method==LaunchMethod::Launcher && launchOptions_[i].launcher==basePickerLauncher_)launchOptionsChoice_=int(i);
+        browsingBaseFolders_=false;basePickerLauncher_.clear();launchOptionsFooter_=-1;
+    }
     bool OpenLaunchOptions() {
+        basePickerLauncher_.clear();
         const GameEntry *game=Selected();
         if(!game||OverlayOpen())return false;
         auto options=LaunchOptionsFor(*game);
-        if(options.size()<2){SetStatus("NO OTHER LAUNCH METHODS FOR THIS TITLE",4000);return false;}
+        if(options.empty() || (options.size()==1 && !options.front().canChangeBase)){SetStatus("NO OTHER LAUNCH METHODS FOR THIS TITLE",4000);return false;}
         launchOptionsChoice_=0;launchOptionsFooter_=-1;
         for(std::size_t i=0;i<options.size();++i)if(options[i].note.find("(default)")!=std::string::npos)launchOptionsChoice_=static_cast<int>(i);
         launchOptions_=std::move(options);
@@ -5913,11 +5968,38 @@ public:
         const int top=360-height/2;
         return {top,height,top+130,step,72};
     }
+    bool ShowChangeBaseButton() const {
+        return launchOptionsChoice_>=0 && launchOptionsChoice_<int(launchOptions_.size()) &&
+               launchOptions_[launchOptionsChoice_].canChangeBase;
+    }
+    int LaunchFooterCount() const {
+        return (LaunchOptionsCanSetDefault()?4:2)+(ShowChangeBaseButton()?1:0);
+    }
+    enum class LaunchFooterAction { Launch, Base, GameDefault, SystemDefault, Cancel };
+    LaunchFooterAction FooterActionAt(int index) const {
+        if(index==0)return LaunchFooterAction::Launch;
+        if(ShowChangeBaseButton() && --index==0)return LaunchFooterAction::Base;
+        if(LaunchOptionsCanSetDefault()){
+            if(index==1)return LaunchFooterAction::GameDefault;
+            if(index==2)return LaunchFooterAction::SystemDefault;
+        }
+        return LaunchFooterAction::Cancel;
+    }
+    SDL_Rect LaunchFooterButton(int index) const {
+        const auto box=LaunchOptionsLayout();
+        const int width=600/LaunchFooterCount();
+        return {340+index*width,box.top+box.height-102,width-5,54};
+    }
     // Returns the chosen method, or Default while open / after cancel.
     // `makeDefault` (+) saves the highlighted launcher as this title's default
     // and keeps the popup open.
-    LaunchMethod LaunchOptionsInput(int direction,bool accept,bool back,int x=-1,int y=-1,bool makeDefault=false,int horizontal=0,bool systemDefault=false){
+    LaunchMethod LaunchOptionsInput(int direction,bool accept,bool back,int x=-1,int y=-1,bool makeDefault=false,int horizontal=0,bool systemDefault=false,bool changeBase=false){
         if(!launchOptionsOpen_)return LaunchMethod::Default;
+        if(changeBase && ShowChangeBaseButton() && Selected()){
+            const auto id=launchOptions_[launchOptionsChoice_].launcher;
+            OpenBasePicker(*Selected(),id);
+            return LaunchMethod::Default;
+        }
         if(systemDefault){SetLaunchOptionSystemDefault();return LaunchMethod::Default;}
         const int count=static_cast<int>(launchOptions_.size());
         if(direction) {
@@ -5925,24 +6007,51 @@ public:
             else if(direction>0&&launchOptionsChoice_==count-1)launchOptionsFooter_=0;
             else launchOptionsChoice_=std::clamp(launchOptionsChoice_+(direction>0?1:-1),0,std::max(0,count-1));
         }
-        const int footerCount=LaunchOptionsCanSetDefault()?4:2;
+        const int footerCount=LaunchFooterCount();
         if(horizontal&&launchOptionsFooter_>=0)launchOptionsFooter_=std::clamp(launchOptionsFooter_+(horizontal>0?1:-1),0,footerCount-1);
         const auto box=LaunchOptionsLayout();
         const int first=LaunchOptionsFirst();
         for(int row=0;row<static_cast<int>(kMaxLaunchOptions)&&first+row<count;++row)
             if(x>=340&&x<940&&y>=box.rows+row*box.step&&y<box.rows+row*box.step+box.row){launchOptionsChoice_=first+row;launchOptionsFooter_=-1;accept=true;}
-        const int footerY=box.top+box.height-102,footerWidth=600/footerCount;
-        if(x>=340&&x<940&&y>=footerY&&y<footerY+54){launchOptionsFooter_=(x-340)/footerWidth;accept=true;}
+        for(int i=0;i<footerCount;++i){
+            const auto button=LaunchFooterButton(i);
+            if(x>=button.x && x<button.x+button.w && y>=button.y && y<button.y+button.h){launchOptionsFooter_=i;accept=true;break;}
+        }
         if(accept&&launchOptionsFooter_>=0){
-            if(launchOptionsFooter_==footerCount-1)back=true;
-            else if(launchOptionsFooter_==1&&footerCount==4){SetLaunchOptionDefault();return LaunchMethod::Default;}
-            else if(launchOptionsFooter_==2&&footerCount==4){SetLaunchOptionSystemDefault();return LaunchMethod::Default;}
+            switch(FooterActionAt(launchOptionsFooter_)){
+            case LaunchFooterAction::Base:
+                if(Selected())OpenBasePicker(*Selected(),launchOptions_[launchOptionsChoice_].launcher);
+                return LaunchMethod::Default;
+            case LaunchFooterAction::GameDefault:SetLaunchOptionDefault();return LaunchMethod::Default;
+            case LaunchFooterAction::SystemDefault:SetLaunchOptionSystemDefault();return LaunchMethod::Default;
+            case LaunchFooterAction::Cancel:back=true;break;
+            case LaunchFooterAction::Launch:break;
+            }
+        }
+        if(back&&!basePickerLauncher_.empty()&&Selected()){
+            if(browsingBaseFolders_)OpenBasePicker(*Selected(),basePickerLauncher_);
+            else CloseBasePicker(*Selected());
+            return LaunchMethod::Default;
         }
         if(back){launchOptionsOpen_=false;launchOptionsFooter_=-1;detailsBackdropReady_=false;return LaunchMethod::Default;}
         if(makeDefault&&!accept){SetLaunchOptionDefault();return LaunchMethod::Default;}
         if(!accept||launchOptionsChoice_>=count)return LaunchMethod::Default;
         const auto &option=launchOptions_[launchOptionsChoice_];
         if(!option.available){SetStatus(option.note,6000);return LaunchMethod::Default;}
+        if(option.method==LaunchMethod::BaseFolder){
+            const auto path=option.launcher;ShowBaseFolder(path);return LaunchMethod::Default;
+        }
+        if(option.method==LaunchMethod::BaseValue && Selected()){
+            if(!option.launcher.empty()){
+                auto settings=VCInject::Load(basePickerLauncher_);
+                settings.system=VCSystems::File(Selected()->absolutePath);settings.base=option.launcher;
+                auto error=VCInject::CheckBase(settings);
+                if(!error.empty()){SetStatus(error,5000);return LaunchMethod::Default;}
+            }
+            if(!VCInject::SetBasePreference(*Selected(),option.launcher)){SetStatus("COULD NOT SAVE VC BASE");return LaunchMethod::Default;}
+            savedInjectionState_.erase(LauncherGameKey(*Selected()));
+            CloseBasePicker(*Selected());SetStatus("VC BASE SAVED FOR THIS GAME");return LaunchMethod::Default;
+        }
         launchOptionsOpen_=false;detailsBackdropReady_=false;
         chosenLaunch_=option.method;
         if(option.method==LaunchMethod::Launcher){launchOverrideKey_=launchOptionsKey_;launchOverrideId_=option.launcher;}
@@ -11687,6 +11796,26 @@ private:
         }
         else if(!busy){FillRoundedRect(renderer_,{500,475,280,52},14,{accent.r,accent.g,accent.b,90});DrawText(renderer_,"A / B  CLOSE",640,494,2,ink,true);}
     }
+    void DrawLaunchFooter(Color ink,Color accent){
+        const int count=LaunchFooterCount();
+        for(int i=0;i<count;++i){
+            const auto button=LaunchFooterButton(i);
+            const char *key="",*label="",*second="";
+            switch(FooterActionAt(i)){
+            case LaunchFooterAction::Launch:key="A";label=basePickerLauncher_.empty()?"Launch":"Select";break;
+            case LaunchFooterAction::Base:key="X";label="Change";second="VC base";break;
+            case LaunchFooterAction::GameDefault:key="+";label="Game";second="default";break;
+            case LaunchFooterAction::SystemDefault:key="Y";label="System";second="default";break;
+            case LaunchFooterAction::Cancel:key="B";label="Cancel";break;
+            }
+            const bool focus=launchOptionsFooter_==i;
+            FillControlRoundedRect(renderer_,button,9,{accent.r,accent.g,accent.b,Uint8(focus?190:55)});
+            DrawText(renderer_,key,button.x+14,button.y+18,1,ink,true);
+            const int left=button.x+29,width=button.x+button.w-left-3;
+            DrawText(renderer_,label,left+width/2,button.y+(*second?7:18),1,ink,true);
+            if(*second)DrawText(renderer_,second,left+width/2,button.y+27,1,ink,true);
+        }
+    }
     void DrawLaunchOptions(Color accent) {
         const bool glass=preferences_.skin==1 || preferences_.skin==2;
         const PopupTextGlowScope glow(glass);
@@ -11706,19 +11835,8 @@ private:
         }
         if(launchOptions_.size()>kMaxLaunchOptions)
             DrawText(renderer_,std::to_string(launchOptionsChoice_+1)+" / "+std::to_string(launchOptions_.size()),920,box.top+76,1,ink,true);
-        const int count=LaunchOptionsCanSetDefault()?4:2,width=600/count;
-        const char *labels[]={"LAUNCH","GAME","SYSTEM","CANCEL"};
-        const char *keys[]={"A","+","Y","B"};
-        for(int i=0;i<count;++i){const SDL_Rect button{340+i*width,box.top+box.height-102,width-6,54};
-            FillControlRoundedRect(renderer_,button,9,{accent.r,accent.g,accent.b,Uint8(launchOptionsFooter_==i?190:55)});
-            const int action=count==2&&i==1?3:i;
-            const bool isDefault=count==4&&(i==1||i==2);
-            DrawText(renderer_,keys[action],button.x+17,button.y+18,1,ink,true);
-            const int labelCenter=button.x+34+(button.w-34)/2;
-            DrawText(renderer_,labels[action],labelCenter,button.y+(isDefault?7:18),1,ink,true);
-            if(isDefault)DrawText(renderer_,"DEFAULT",labelCenter,button.y+27,1,ink,true);}
-        const std::string hints=LaunchOptionsCanSetDefault()?"+  GAME DEFAULT     Y  SYSTEM DEFAULT     B  CANCEL":"A  LAUNCH     B  CANCEL";
-        std::istringstream message(status_.empty()?hints:status_);std::string line;
+        DrawLaunchFooter(ink,accent);
+        std::istringstream message(status_);std::string line;
         int messageY=box.top+box.height-42;
         while(std::getline(message,line)){DrawText(renderer_,line,640,messageY,1,ink,true);messageY+=20;}
     }
@@ -12437,7 +12555,7 @@ int main(int, char **) {
             lastX=sx;lastY=sy;
             dashboard.LaunchOptionsInput(direction,input.trigger&VPAD_BUTTON_A,input.trigger&VPAD_BUTTON_B,x,y,
                                          input.trigger&VPAD_BUTTON_PLUS,
-                                         horizontal,input.trigger&VPAD_BUTTON_Y);
+                                         horizontal,input.trigger&VPAD_BUTTON_Y,input.trigger&VPAD_BUTTON_X);
             heldHorizontal=heldVertical=0;touchHeld=false;dashboard.Render(delta);continue;
         }
         std::uint32_t previewHold=input.hold;
