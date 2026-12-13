@@ -39,6 +39,8 @@ inline Size For(std::string id, std::string launcher={}, std::string extensions=
     if(is("gba",".gba"))return {127,127,25};
     if(id=="ps1"||id=="playstation"||launcher=="ps1")return {142,125,10};
     if(id=="gb"||id=="gbc"||id=="gameboy"||id=="gameboycolor"||extensions.find(".gb")!=std::string::npos)return {127,127,25};
+    // Representative portrait WonderSwan Color carton for the shared WS/WSC library.
+    if(is("ws",".ws"))return {90,130,20};
     if(is("pce",".pce"))return {142,125,10};
     if(is("msx",".mx1") || extensions.find(".mx2")!=std::string::npos)return {135,190,25};
     return {};
