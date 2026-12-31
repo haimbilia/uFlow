@@ -12670,7 +12670,7 @@ int main(int, char **) {
                     Trace((std::string("retroarch-launch-result ")+RPXLoader_GetStatusStr(result)).c_str());
                     if(result==RPX_LOADER_RESULT_SUCCESS){dashboard.RecordPlayed(historyGame);launchRequested=true;}
                     else{UFlowReturn::Clear();dashboard.ApplyMusic();
-                         dashboard.SetStatus(std::string("RETROARCH LAUNCH FAILED  ")+RPXLoader_GetStatusStr(result),10000);}
+                         dashboard.SetStatus(std::string("RETROARCH LAUNCH FAILED ")+RPXLoader_GetStatusStr(result),10000);}
                 } else if(!emulatorPath.empty()) {
                     if(!animateLaunch())continue;
                     if(!romRequest.empty()&&!UFlowRom::Write(romRequest,UFlowRom::RelativeROM(game.absolutePath))){dashboard.SetStatus("CANNOT WRITE MODULE LAUNCH REQUEST",10000);continue;}
@@ -12683,14 +12683,12 @@ int main(int, char **) {
                     else{UFlowReturn::Clear();if(!romRequest.empty())UFlowRom::Clear(romRequest);dashboard.ApplyMusic();dashboard.SetStatus(RPXLoader_GetStatusStr(result),10000);}
                 } else if(game.installed) {
                     if(!animateLaunch())continue;
-                    std::string launchPath=game.absolutePath;
-                    if(launchPath.rfind("fs:",0)==0)launchPath.erase(0,3);
                     dashboard.StopMusic();
                     if(!UFlowReturn::Arm()){dashboard.ApplyMusic();dashboard.SetStatus("CANNOT SAVE RETURN-TO-UFLOW REQUEST",10000);continue;}
                     dashboard.RecordPlayed(historyGame);
-                    LaunchDiagnostics::Event("dispatch installed-by-path path="+launchPath);
-                    _SYSLaunchTitleByPathFromLauncher(launchPath.c_str(),static_cast<uint32_t>(launchPath.size()));
-                    LaunchDiagnostics::Event("installed-by-path returned (API has no status return)");
+                    LaunchDiagnostics::Event("dispatch installed-by-title-id");
+                    SYSLaunchTitle(game.installedTitleId);
+                    LaunchDiagnostics::Event("installed-by-title-id returned (API has no status return)");
                     launchRequested=true;
                 } else if(game.platform==Platform::Wii || game.platform==Platform::GameCube) {
                     WiiRequest::Request request;
