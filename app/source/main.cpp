@@ -12670,7 +12670,7 @@ int main(int, char **) {
                     Trace((std::string("retroarch-launch-result ")+RPXLoader_GetStatusStr(result)).c_str());
                     if(result==RPX_LOADER_RESULT_SUCCESS){dashboard.RecordPlayed(historyGame);launchRequested=true;}
                     else{UFlowReturn::Clear();dashboard.ApplyMusic();
-                         dashboard.SetStatus(std::string("RETROARCH LAUNCH FAILED ")+RPXLoader_GetStatusStr(result),10000);}
+                    dashboard.SetStatus(std::string("RETROARCH LAUNCH FAILED ")+RPXLoader_GetStatusStr(result),10000);}
                 } else if(!emulatorPath.empty()) {
                     if(!animateLaunch())continue;
                     if(!romRequest.empty()&&!UFlowRom::Write(romRequest,UFlowRom::RelativeROM(game.absolutePath))){dashboard.SetStatus("CANNOT WRITE MODULE LAUNCH REQUEST",10000);continue;}
