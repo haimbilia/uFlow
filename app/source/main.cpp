@@ -22,6 +22,8 @@
 #include <nn/act.h>
 #include <nn/ac.h>
 #include <nn/pdm/pdm_cpp.h>
+#include <coreinit/mcp.h>
+#include <nn/acp/title.h>
 #include <coreinit/launch.h>
 #endif
 #include "vc_launch.hpp"
@@ -12670,7 +12672,7 @@ int main(int, char **) {
                     Trace((std::string("retroarch-launch-result ")+RPXLoader_GetStatusStr(result)).c_str());
                     if(result==RPX_LOADER_RESULT_SUCCESS){dashboard.RecordPlayed(historyGame);launchRequested=true;}
                     else{UFlowReturn::Clear();dashboard.ApplyMusic();
-                         dashboard.SetStatus(std::string("RETROARCH LAUNCH FAILED  ")+RPXLoader_GetStatusStr(result),10000);}
+                        dashboard.SetStatus(std::string("RETROARCH LAUNCH FAILED ")+RPXLoader_GetStatusStr(result),10000);}
                 } else if(!emulatorPath.empty()) {
                     if(!animateLaunch())continue;
                     if(!romRequest.empty()&&!UFlowRom::Write(romRequest,UFlowRom::RelativeROM(game.absolutePath))){dashboard.SetStatus("CANNOT WRITE MODULE LAUNCH REQUEST",10000);continue;}
@@ -12685,12 +12687,41 @@ int main(int, char **) {
                     if(!animateLaunch())continue;
                     std::string launchPath=game.absolutePath;
                     if(launchPath.rfind("fs:",0)==0)launchPath.erase(0,3);
+                    MCPTitleListType titleInfo{};
+                    const int32_t mcpHandle=MCP_Open();
+                    if(mcpHandle<0) {
+                        LaunchDiagnostics::Event("titlepatch MCP_Open failed");
+                        dashboard.SetStatus("TITLEPATCH MCP OPEN FAILED",10000);
+                        continue;
+                    }
+                    const MCPError mcpResult=
+                        MCP_GetTitleInfo(mcpHandle,game.installedTitleId,&titleInfo);
+                    MCP_Close(mcpHandle);
+                    if(mcpResult!=0) {
+                        LaunchDiagnostics::Event("titlepatch MCP_GetTitleInfo failed");
+                        dashboard.SetStatus("TITLEPATCH TITLE INFO FAILED",10000);
+                        continue;
+                    }
+                    const ACPResult patchResult=ACPAssignTitlePatch(&titleInfo);
+                    if(patchResult!=0) {
+                        LaunchDiagnostics::Event("titlepatch ACPAssignTitlePatch failed");
+                        dashboard.SetStatus("TITLEPATCH ASSIGN FAILED",10000);
+                        continue;
+                    }
                     dashboard.StopMusic();
-                    if(!UFlowReturn::Arm()){dashboard.ApplyMusic();dashboard.SetStatus("CANNOT SAVE RETURN-TO-UFLOW REQUEST",10000);continue;}
+                    if(!UFlowReturn::Arm()) {
+                        dashboard.ApplyMusic();
+                        dashboard.SetStatus("CANNOT SAVE RETURN-TO-UFLOW REQUEST",10000);
+                        continue;
+                    }
                     dashboard.RecordPlayed(historyGame);
-                    LaunchDiagnostics::Event("dispatch installed-by-path path="+launchPath);
-                    _SYSLaunchTitleByPathFromLauncher(launchPath.c_str(),static_cast<uint32_t>(launchPath.size()));
-                    LaunchDiagnostics::Event("installed-by-path returned (API has no status return)");
+                    LaunchDiagnostics::Event(
+                        "dispatch installed-by-path with titlepatch path="+launchPath);
+                    _SYSLaunchTitleByPathFromLauncher(
+                        launchPath.c_str(),
+                        static_cast<uint32_t>(launchPath.size()));
+                    LaunchDiagnostics::Event(
+                        "installed-by-path returned (API has no status return)");
                     launchRequested=true;
                 } else if(game.platform==Platform::Wii || game.platform==Platform::GameCube) {
                     WiiRequest::Request request;
